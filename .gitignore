@@ -4,3 +4,13 @@
 .env
 .env.*
 !.env.example
+
+# Secrets and private data (public repository: never commit these)
+*.pem
+*.key
+*.pfx
+*.p12
+secrets.bin
+*.local.json
+*.dsebak
+_testdata/
