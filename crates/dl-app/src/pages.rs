@@ -358,6 +358,15 @@ impl Component for SettingsPage {
                         .child(info_line(p, "데이터 폴더", dirs.root().display().to_string()))
                         .child(info_line(p, "설정 파일", boot().store.path().display().to_string()))
                         .child(info_line(p, "버전", env!("CARGO_PKG_VERSION").to_owned()))
+                        // GPL-3.0 Appropriate Legal Notices + section 7(b) attribution (NOTICE)
+                        .child(info_line(p, "만든 곳", "Powered by Dot. Launcher & Dot. Core".to_owned()))
+                        .child(info_line(
+                            p,
+                            "라이선스",
+                            "Copyright (C) 2026 Doteuu. GNU GPL v3.0 (추가 조항 포함) — 보증 없음. \
+                             소스와 라이선스 전문: github.com/Doteuu-Graphics/Doteuu_Launcher"
+                                .to_owned(),
+                        ))
                         .child(info_line(p, "화면 배율", format!("{:.0}%", scale * 100.)))
                         // Minecraft 이용 가이드라인: 공식 제품이나 Mojang·Microsoft와 관련된 것처럼 보이지 않게 한다
                         .child(info_line(
