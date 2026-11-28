@@ -111,6 +111,8 @@ pub struct AppState {
     /// Images inside notices and YouTube thumbnails, by address.
     pub notice_images: State<HashMap<String, Bytes>>,
     pub picker_open: State<bool>,
+    /// Signed-in Microsoft accounts (names only; tokens are in the OS credential store)
+    pub accounts: State<dl_core::accounts::AccountList>,
 }
 
 impl AppState {
@@ -278,6 +280,7 @@ pub fn app() -> impl IntoElement {
         open_notice: use_state(|| None),
         notice_images: use_state(HashMap::new),
         picker_open: use_state(|| false),
+        accounts: use_state(|| dl_core::accounts::os_store(&boot().dirs).load()),
     };
     use_hook(move || reload_servers(state));
 
@@ -337,13 +340,14 @@ pub fn app() -> impl IntoElement {
                     }
                     .into_element(),
                     Page::Settings => pages::SettingsPage { p, state }.into_element(),
-                    Page::Account => pages::Account { p, reduce_motion }.into_element(),
+                    Page::Account => pages::Account { p, reduce_motion, state }.into_element(),
                 }),
         )
         .child(TopBar {
             p,
             page: state.page,
             brand,
+            accounts: state.accounts,
         })
         .children((*state.picker_open.read()).then(|| home::ServerPicker { p, state }.into_element()))
 }
@@ -353,6 +357,7 @@ struct TopBar {
     p: Palette,
     page: State<Page>,
     brand: Option<String>,
+    accounts: State<dl_core::accounts::AccountList>,
 }
 
 impl Component for TopBar {
@@ -416,7 +421,7 @@ impl Component for TopBar {
                     .main_align(Alignment::End)
                     .cross_align(Alignment::Center)
                     .spacing(6.)
-                    .child(AccountChip { p, page })
+                    .child(AccountChip { p, page, accounts: self.accounts })
                     .child(rect().width(Size::px(10.)))
                     .child(window_button(TitlebarAction::Minimize, |w| w.set_minimized(true)))
                     .child(window_button(TitlebarAction::Maximize, |w| {
@@ -488,6 +493,7 @@ impl Component for Tab {
 struct AccountChip {
     p: Palette,
     page: State<Page>,
+    accounts: State<dl_core::accounts::AccountList>,
 }
 
 impl Component for AccountChip {
@@ -517,6 +523,16 @@ impl Component for AccountChip {
                     .corner_radius(13.)
                     .background(p.key_soft),
             )
-            .child(label().text("로그인").font_size(13.).color(p.text))
+            .child(
+                label()
+                    .text(
+                        self.accounts
+                            .read()
+                            .active_account()
+                            .map_or_else(|| "로그인".to_owned(), |a| a.name.clone()),
+                    )
+                    .font_size(13.)
+                    .color(p.text),
+            )
     }
 }

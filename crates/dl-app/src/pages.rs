@@ -1,37 +1,268 @@
 //! Account and settings pages (the home page lives in `home.rs`).
 
-use dl_core::{Settings, ThemePreference, distribution::Origin};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+use dl_core::{
+    Settings, ThemePreference,
+    accounts::{self, AccountError, AccountList},
+    auth::{self, AuthError, XboxProblem},
+    distribution::Origin,
+};
 use freya::prelude::*;
 
 use crate::{
-    app::{AppState, update_settings},
+    app::{AppState, background, open_link, update_settings},
     boot,
     palette::Palette,
-    widgets::{card, chip, page, section_title, setting_row, use_enter},
+    widgets::{PrimaryButton, card, chip, page, section_title, setting_row, use_enter},
 };
+
+/// What the sign-in is doing
+#[derive(Debug, Clone, PartialEq)]
+enum SignIn {
+    Idle,
+    /// Waiting for the player in the browser
+    Browser,
+    /// Waiting for the code to be entered on another device
+    Device { user_code: String, uri: String },
+    /// Checking Xbox and Minecraft
+    Checking,
+    Done(String),
+    Failed(String),
+}
+
+/// Player-facing text for a sign-in problem (guide §6)
+fn problem_text(e: &AccountError) -> String {
+    match e {
+        AccountError::Auth(a) => match a {
+            AuthError::NotConfigured => "이 빌드에는 Microsoft 로그인이 설정되지 않았어요. 런처를 배포한 곳에서 받은 공식 빌드를 써 주세요.".into(),
+            AuthError::Cancelled => "로그인을 취소했어요.".into(),
+            AuthError::TimedOut => "로그인 시간이 지났어요. 다시 시도해 주세요.".into(),
+            AuthError::Network(_) => "인터넷 연결을 확인하고 다시 시도해 주세요.".into(),
+            AuthError::Rejected(code) if code == "invalid_grant" => "저장된 로그인이 만료됐어요. 다시 로그인해 주세요.".into(),
+            AuthError::Rejected(code) => format!("Microsoft가 로그인을 거절했어요 ({code})."),
+            AuthError::NotApproved => "이 런처는 아직 Minecraft 로그인 승인을 기다리고 있어요. 승인되면 바로 쓸 수 있어요.".into(),
+            AuthError::Xbox(x) => match x {
+                XboxProblem::NoXboxAccount => "이 계정에는 Xbox 프로필이 없어요. xbox.com에서 프로필을 먼저 만들어 주세요.".into(),
+                XboxProblem::CountryNotAllowed => "이 계정의 국가에서는 Xbox Live를 쓸 수 없어요.".into(),
+                XboxProblem::AdultVerificationNeeded => "한국 계정은 Xbox 페이지에서 성인 인증을 마쳐야 할 수 있어요. xbox.com에 로그인해 안내를 따라 주세요.".into(),
+                XboxProblem::ChildAccount => "자녀 계정은 보호자가 가족 그룹에 추가해야 해요.".into(),
+                XboxProblem::Banned => "이 계정은 Xbox Live 이용이 제한돼 있어요.".into(),
+                XboxProblem::Other(code) => format!("Xbox Live가 로그인을 거절했어요 (코드 {code})."),
+            },
+            AuthError::NoGame => "이 계정에는 Minecraft: Java Edition이 없어요.".into(),
+            AuthError::NoProfile => "Minecraft 프로필(플레이어 이름)이 아직 없어요. 공식 런처나 minecraft.net에서 이름을 먼저 정해 주세요.".into(),
+            AuthError::Unexpected(what) => format!("{what}에서 예상하지 못한 응답이 왔어요. 잠시 뒤 다시 시도해 주세요."),
+        },
+        AccountError::Secrets(_) => "이 PC의 자격 증명 저장소를 쓸 수 없어 로그인을 저장하지 못했어요.".into(),
+        AccountError::File(_) => "계정 목록 파일을 저장하지 못했어요.".into(),
+        AccountError::SignedOut => "저장된 로그인이 없어요. 다시 로그인해 주세요.".into(),
+    }
+}
 
 #[derive(PartialEq)]
 pub struct Account {
     pub p: Palette,
     pub reduce_motion: bool,
+    pub state: AppState,
 }
 
 impl Component for Account {
     fn render(&self) -> impl IntoElement {
         let p = self.p;
         let enter = use_enter(self.reduce_motion);
+        let mut sign_in = use_state(|| SignIn::Idle);
+        let cancel = use_state(|| Arc::new(AtomicBool::new(false)));
+        let mut accounts = self.state.accounts;
+        let busy = matches!(*sign_in.read(), SignIn::Browser | SignIn::Device { .. } | SignIn::Checking);
+
+        let finish = move |result: Result<accounts::AccountList, AccountError>| match result {
+            Ok(list) => {
+                let name = list.active_account().map(|a| a.name.clone()).unwrap_or_default();
+                accounts.set(list);
+                sign_in.set(SignIn::Done(name));
+            }
+            Err(e) => sign_in.set(SignIn::Failed(problem_text(&e))),
+        };
+
+        let start_browser = move |_| {
+            let Some(client_id) = auth::client_id() else {
+                sign_in.set(SignIn::Failed(problem_text(&AuthError::NotConfigured.into())));
+                return;
+            };
+            let flag = Arc::new(AtomicBool::new(false));
+            let mut cancel = cancel;
+            cancel.set(flag.clone());
+            match auth::BrowserLogin::start(client_id) {
+                Ok(login) => {
+                    open_link(&login.url);
+                    sign_in.set(SignIn::Browser);
+                    background(
+                        move || {
+                            let tokens = login.finish(client_id, &flag)?;
+                            let store = accounts::os_store(&boot().dirs);
+                            store.finish_sign_in(&tokens)?;
+                            Ok(store.load())
+                        },
+                        finish,
+                    );
+                }
+                Err(e) => sign_in.set(SignIn::Failed(problem_text(&e.into()))),
+            }
+        };
+
+        let mut start_device = move |_| {
+            let Some(client_id) = auth::client_id() else {
+                sign_in.set(SignIn::Failed(problem_text(&AuthError::NotConfigured.into())));
+                return;
+            };
+            let flag = Arc::new(AtomicBool::new(false));
+            let mut cancel = cancel;
+            cancel.set(flag.clone());
+            sign_in.set(SignIn::Checking);
+            background(
+                move || auth::device_code_start(client_id),
+                move |result| match result {
+                    Ok(code) => {
+                        sign_in.set(SignIn::Device { user_code: code.user_code.clone(), uri: code.verification_uri.clone() });
+                        background(
+                            move || {
+                                let tokens = auth::device_code_finish(client_id, &code, &flag)?;
+                                let store = accounts::os_store(&boot().dirs);
+                                store.finish_sign_in(&tokens)?;
+                                Ok(store.load())
+                            },
+                            finish,
+                        );
+                    }
+                    Err(e) => sign_in.set(SignIn::Failed(problem_text(&e.into()))),
+                },
+            );
+        };
+
+        let status: Option<Element> = match &*sign_in.read() {
+            SignIn::Idle => None,
+            SignIn::Browser => Some(
+                rect()
+                    .spacing(8.)
+                    .child(label().text("브라우저에서 로그인을 마쳐 주세요. 끝나면 자동으로 이어져요.").color(p.text))
+                    .child(cancel_button(p, cancel.read().clone()))
+                    .into_element(),
+            ),
+            SignIn::Device { user_code, uri } => Some(
+                rect()
+                    .spacing(8.)
+                    .child(label().text(format!("다른 기기에서 {uri} 에 접속해 아래 코드를 입력하세요.")).color(p.text))
+                    .child(label().text(user_code.clone()).font_size(28.).font_weight(FontWeight::BOLD).color(p.text))
+                    .child(cancel_button(p, cancel.read().clone()))
+                    .into_element(),
+            ),
+            SignIn::Checking => Some(label().text("확인하는 중…").color(p.muted).into_element()),
+            SignIn::Done(name) => Some(label().text(format!("{name} 계정으로 로그인했어요.")).color(p.key_text).into_element()),
+            SignIn::Failed(text) => Some(label().text(text.clone()).color(p.danger).into_element()),
+        };
+
+        let list: AccountList = accounts.read().clone();
+        let active = list.active.clone();
+        let rows = list.accounts.into_iter().map(move |a| {
+            let uuid = a.uuid.clone();
+            let is_active = active.as_deref() == Some(a.uuid.as_str());
+            let switch = {
+                let uuid = uuid.clone();
+                move |_| {
+                    if let Ok(list) = accounts::os_store(&boot().dirs).set_active(&uuid) {
+                        accounts.set(list);
+                    }
+                }
+            };
+            let sign_out = move |_| match accounts::os_store(&boot().dirs).remove(&uuid) {
+                Ok(list) => accounts.set(list),
+                Err(e) => sign_in.set(SignIn::Failed(problem_text(&e))),
+            };
+            rect()
+                .width(Size::fill())
+                .horizontal()
+                .content(Content::Flex)
+                .cross_align(Alignment::Center)
+                .spacing(12.)
+                .child(label().text(a.name.clone()).font_weight(FontWeight::SEMI_BOLD).color(p.text).width(Size::flex(1.)))
+                .child(if is_active {
+                    chip(p, "사용 중", true).into_element()
+                } else {
+                    small_button(p, "이 계정 사용", EventHandler::new(switch)).into_element()
+                })
+                .child(small_button(p, "로그아웃", EventHandler::new(sign_out)))
+                .into_element()
+        });
+
+        let configured = auth::client_id().is_some();
         page(
             p,
             enter,
             "계정",
             Some("Java 서버에 접속하려면 Microsoft 계정으로 로그인해요. Bedrock은 게임 안의 계정을 그대로 써요."),
-            card(p).child(chip(
-                p,
-                "L1 후반에 만들어요 (Microsoft Entra 앱 등록이 먼저 필요해요)",
-                true,
-            )),
+            rect()
+                .width(Size::fill())
+                .spacing(16.)
+                .child(
+                    card(p)
+                        .child(
+                            rect()
+                                .horizontal()
+                                .spacing(10.)
+                                .child(PrimaryButton {
+                                    p,
+                                    text: "Microsoft로 로그인",
+                                    enabled: configured && !busy,
+                                    on_press: EventHandler::new(start_browser),
+                                })
+                                .child(small_button(p, "다른 기기에서 코드로 로그인", EventHandler::new(move |e| {
+                                    if !busy {
+                                        start_device(e)
+                                    }
+                                }))),
+                        )
+                        .children(status)
+                        .child(
+                            label()
+                                .text(if configured {
+                                    "로그인은 시스템 브라우저의 Microsoft 페이지에서 해요. 비밀번호는 런처가 보지 않고, 로그인 정보는 이 PC의 자격 증명 저장소에만 저장돼요."
+                                } else {
+                                    "이 빌드에는 Microsoft 로그인이 설정되지 않았어요 (DL_MS_CLIENT_ID)."
+                                })
+                                .font_size(12.5)
+                                .color(p.muted),
+                        ),
+                )
+                .child(section_title(p, "로그인한 계정"))
+                .child(card(p).children(rows).child(if list_is_empty(&self.state) {
+                    label().text("아직 로그인한 계정이 없어요.").color(p.muted).into_element()
+                } else {
+                    rect().into_element()
+                })),
         )
     }
+}
+
+fn list_is_empty(state: &AppState) -> bool {
+    state.accounts.read().accounts.is_empty()
+}
+
+fn cancel_button(p: Palette, flag: Arc<AtomicBool>) -> impl IntoElement {
+    small_button(p, "취소", EventHandler::new(move |_| flag.store(true, Ordering::Relaxed)))
+}
+
+/// A quiet button with text
+fn small_button(p: Palette, text: &'static str, on_press: EventHandler<()>) -> impl IntoElement {
+    rect()
+        .padding(Gaps::new_symmetric(8., 14.))
+        .corner_radius(10.)
+        .background(p.surface_2)
+        .on_press(move |_| on_press.call(()))
+        .child(label().text(text).font_size(13.).color(p.text))
 }
 
 #[derive(PartialEq)]
