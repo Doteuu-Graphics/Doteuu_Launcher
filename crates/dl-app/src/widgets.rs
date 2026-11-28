@@ -30,7 +30,7 @@ pub fn page(
     ScrollView::new().width(Size::fill()).height(Size::fill()).child(
         rect()
             .width(Size::fill())
-            .padding(Gaps::new(28., 32., 32., 32.))
+            .padding(Gaps::new(crate::app::TOP_BAR + 8., 44., 32., 44.))
             .spacing(20.)
             .opacity(opacity)
             .offset_y(offset)

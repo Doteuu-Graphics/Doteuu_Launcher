@@ -19,6 +19,9 @@ pub struct Palette {
     pub key_text: Color,
     pub on_key: Color,
     pub danger: Color,
+    /// Translucent fill for controls drawn over images (top bar, chips).
+    pub glass: Color,
+    pub glass_strong: Color,
 }
 
 impl Palette {
@@ -38,6 +41,8 @@ impl Palette {
             key_text: Color::from_rgb(181, 220, 155),
             on_key: Color::from_rgb(20, 30, 14),
             danger: Color::from_rgb(240, 128, 112),
+            glass: Color::from_rgb(255, 255, 255).with_a(20),
+            glass_strong: Color::from_rgb(255, 255, 255).with_a(38),
         }
     }
 
@@ -57,6 +62,8 @@ impl Palette {
             key_text: Color::from_rgb(47, 83, 32),
             on_key: Color::from_rgb(255, 255, 255),
             danger: Color::from_rgb(180, 58, 40),
+            glass: Color::from_rgb(0, 0, 0).with_a(14),
+            glass_strong: Color::from_rgb(0, 0, 0).with_a(28),
         }
     }
 

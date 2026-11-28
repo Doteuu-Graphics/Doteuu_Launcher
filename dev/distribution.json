@@ -36,7 +36,14 @@
           }
         }
       ],
-      "defaultChannel": "stable"
+      "defaultChannel": "stable",
+      "banner": {
+        "url": "objects/ab/abc7d686f81e6c9c29debba1d960e86f23d746c70ff288933469b12e045820d0",
+        "size": 68057,
+        "hashes": {
+          "sha256": "abc7d686f81e6c9c29debba1d960e86f23d746c70ff288933469b12e045820d0"
+        }
+      }
     },
     {
       "id": "dot-village",
@@ -59,7 +66,14 @@
             }
           }
         }
-      ]
+      ],
+      "banner": {
+        "url": "objects/16/169be7c1c0219db84f81c5872a6305f5c8f9e0a13f01d96119e8ef2b982b9567",
+        "size": 66311,
+        "hashes": {
+          "sha256": "169be7c1c0219db84f81c5872a6305f5c8f9e0a13f01d96119e8ef2b982b9567"
+        }
+      }
     },
     {
       "id": "dot-creative",
@@ -82,7 +96,14 @@
             }
           }
         }
-      ]
+      ],
+      "banner": {
+        "url": "objects/75/75c3e62206da74743a6897e1069d643cd0ae61d517b0271a92e1b3e33d83d618",
+        "size": 68113,
+        "hashes": {
+          "sha256": "75c3e62206da74743a6897e1069d643cd0ae61d517b0271a92e1b3e33d83d618"
+        }
+      }
     },
     {
       "id": "dot-future",
@@ -104,5 +125,9 @@
         }
       ]
     }
-  ]
+  ],
+  "branding": {
+    "name": "도트 개발 서버",
+    "accentColor": "#4B7A35"
+  }
 }

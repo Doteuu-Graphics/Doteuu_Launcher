@@ -22,6 +22,9 @@ tempfile = "3"
 ureq = "3"
 url = "2"
 futures-channel = "0.3"
+sha2 = "0.10"
+hex = "0.4"
+bytes = "1"
 
 [profile.release]
 lto = "fat"

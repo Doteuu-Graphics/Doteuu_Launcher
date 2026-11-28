@@ -165,6 +165,8 @@ impl Edition {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reference {
     pub location: Location,
+    /// Extra places to try, in order, when `location` fails (MANIFEST_V1 §7.3).
+    pub mirrors: Vec<Location>,
     pub size: u64,
     pub sha256: Option<String>,
     pub sha512: Option<String>,
@@ -174,7 +176,10 @@ pub struct Reference {
 pub struct Channel {
     pub id: String,
     pub name: String,
+    /// Client manifest (what the launcher installs).
     pub manifest: Reference,
+    /// Server manifest, used by Dot Server Engine (HOSTING H-005). The launcher ignores it.
+    pub server_manifest: Option<Reference>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,6 +191,8 @@ pub struct Server {
     pub host: String,
     pub port: u16,
     pub icon: Option<Reference>,
+    /// Background image for the home screen and the server card.
+    pub banner: Option<Reference>,
     pub channels: Vec<Channel>,
     /// Index into `channels`.
     pub default_channel: usize,
@@ -205,9 +212,20 @@ impl Server {
 pub struct Distribution {
     pub id: String,
     pub name: Option<String>,
+    pub branding: Branding,
     pub servers: Vec<Server>,
     /// Servers left out because this launcher does not know their edition (MANIFEST_V1 §2.3).
     pub skipped: Vec<String>,
+}
+
+/// How the administrator dresses up the launcher (MANIFEST_V1 §7.4).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Branding {
+    pub name: Option<String>,
+    pub logo: Option<Reference>,
+    pub background: Option<Reference>,
+    /// `#RRGGBB` as RGB.
+    pub accent: Option<(u8, u8, u8)>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -229,7 +247,17 @@ struct RawDistribution {
     schema_version: Option<u64>,
     id: Option<String>,
     name: Option<String>,
+    branding: Option<RawBranding>,
     servers: Option<Vec<RawServer>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawBranding {
+    name: Option<String>,
+    logo: Option<RawReference>,
+    background: Option<RawReference>,
+    accent_color: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -241,6 +269,7 @@ struct RawServer {
     edition: Option<String>,
     address: Option<RawAddress>,
     icon: Option<RawReference>,
+    banner: Option<RawReference>,
     #[serde(default)]
     channels: Vec<RawChannel>,
     default_channel: Option<String>,
@@ -253,10 +282,12 @@ struct RawAddress {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RawChannel {
     id: Option<String>,
     name: Option<String>,
     manifest: Option<RawReference>,
+    server_manifest: Option<RawReference>,
 }
 
 #[derive(Deserialize)]
@@ -265,6 +296,13 @@ struct RawReference {
     size: Option<u64>,
     #[serde(default)]
     hashes: RawHashes,
+    #[serde(default)]
+    sources: Vec<RawSource>,
+}
+
+#[derive(Deserialize)]
+struct RawSource {
+    url: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -340,8 +378,19 @@ fn reference(base: &Location, raw: RawReference, what: &str) -> Result<Reference
         return Err(invalid(format!("{what}: hashes must be lowercase hex")));
     }
     let location = resolve_reference_url(base, &url).map_err(|e| invalid(format!("{what}: {e}")))?;
+    let mut mirrors = Vec::new();
+    for source in raw.sources {
+        // Sources without a url are a future kind; skip them (MANIFEST_V1 §2.8).
+        if let Some(url) = source.url {
+            let mirror = resolve_reference_url(base, &url).map_err(|e| invalid(format!("{what}: {e}")))?;
+            if mirror != location && !mirrors.contains(&mirror) {
+                mirrors.push(mirror);
+            }
+        }
+    }
     Ok(Reference {
         location,
+        mirrors,
         size,
         sha256: raw.hashes.sha256,
         sha512: raw.hashes.sha512,
@@ -417,10 +466,15 @@ pub fn parse(bytes: &[u8], base: &Location) -> Result<Distribution, DocumentErro
                     .ok_or_else(|| invalid(format!("{sid}/{cid}: manifest is missing")))?,
                 &format!("{sid}/{cid}"),
             )?;
+            let server_manifest = c
+                .server_manifest
+                .map(|r| reference(base, r, &format!("{sid}/{cid}/serverManifest")))
+                .transpose()?;
             channels.push(Channel {
                 name: c.name.unwrap_or_else(|| cid.clone()),
                 id: cid,
                 manifest,
+                server_manifest,
             });
         }
         let default_channel = match s.default_channel {
@@ -431,6 +485,10 @@ pub fn parse(bytes: &[u8], base: &Location) -> Result<Distribution, DocumentErro
                 .ok_or_else(|| invalid(format!("{sid}: defaultChannel {want} is not one of its channels")))?,
         };
         let icon = s.icon.map(|r| reference(base, r, &format!("{sid}/icon"))).transpose()?;
+        let banner = s
+            .banner
+            .map(|r| reference(base, r, &format!("{sid}/banner")))
+            .transpose()?;
         servers.push(Server {
             id: sid,
             name,
@@ -439,16 +497,43 @@ pub fn parse(bytes: &[u8], base: &Location) -> Result<Distribution, DocumentErro
             host,
             port,
             icon,
+            banner,
             channels,
             default_channel,
         });
     }
+    let branding = match raw.branding {
+        None => Branding::default(),
+        Some(b) => Branding {
+            name: b.name.filter(|n| !n.trim().is_empty()),
+            logo: b.logo.map(|r| reference(base, r, "branding/logo")).transpose()?,
+            background: b
+                .background
+                .map(|r| reference(base, r, "branding/background"))
+                .transpose()?,
+            accent: match b.accent_color {
+                None => None,
+                Some(hex) => {
+                    Some(parse_hex_color(&hex).ok_or_else(|| invalid("branding.accentColor must be #RRGGBB"))?)
+                }
+            },
+        },
+    };
     Ok(Distribution {
         id,
         name: raw.name,
+        branding,
         servers,
         skipped,
     })
+}
+
+fn parse_hex_color(value: &str) -> Option<(u8, u8, u8)> {
+    let hex = value
+        .strip_prefix('#')
+        .filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some((byte(0)?, byte(2)?, byte(4)?))
 }
 
 // ---------------------------------------------------------------- fetch + cache
@@ -459,7 +544,7 @@ pub enum LoadError {
     Download(String),
     #[error("could not read {path}: {message}")]
     Read { path: String, message: String },
-    #[error("the server list is larger than {MAX_DOCUMENT_BYTES} bytes")]
+    #[error("the file is larger than allowed")]
     TooLarge,
     #[error("the server list is not usable: {0}")]
     Document(#[from] DocumentError),
@@ -467,13 +552,18 @@ pub enum LoadError {
 
 /// Downloads or reads the raw document.
 pub fn fetch(location: &Location) -> Result<Vec<u8>, LoadError> {
+    fetch_limited(location, MAX_DOCUMENT_BYTES)
+}
+
+/// Downloads or reads a file, refusing anything larger than `limit` bytes.
+pub fn fetch_limited(location: &Location, limit: u64) -> Result<Vec<u8>, LoadError> {
     match location {
         Location::File(path) => {
             let meta = std::fs::metadata(path).map_err(|e| LoadError::Read {
                 path: path.display().to_string(),
                 message: e.to_string(),
             })?;
-            if meta.len() > MAX_DOCUMENT_BYTES {
+            if meta.len() > limit {
                 return Err(LoadError::TooLarge);
             }
             std::fs::read(path).map_err(|e| LoadError::Read {
@@ -496,7 +586,7 @@ pub fn fetch(location: &Location) -> Result<Vec<u8>, LoadError> {
             response
                 .body_mut()
                 .with_config()
-                .limit(MAX_DOCUMENT_BYTES)
+                .limit(limit)
                 .read_to_vec()
                 .map_err(|e| LoadError::Download(e.to_string()))
         }
@@ -599,6 +689,11 @@ mod tests {
         assert_eq!(s.address(), "play.example.com");
         assert_eq!(s.channels.len(), 2);
         assert_eq!(s.channels[s.default_channel].id, "stable");
+        assert_eq!(d.branding.accent, Some((0x4b, 0x7a, 0x35)));
+        assert!(d.branding.logo.is_some());
+        let banner = s.banner.as_ref().unwrap();
+        assert_eq!(banner.mirrors.len(), 1);
+        assert!(s.channels[0].server_manifest.is_some());
         assert_eq!(
             s.channels[0].manifest.location,
             Location::Remote(

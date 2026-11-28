@@ -58,12 +58,15 @@ fn main() {
     });
 
     launch(
-        LaunchConfig::new().with_window(
-            WindowConfig::new(app::app)
-                .with_title("Dot Launcher")
-                .with_size(1100., 700.)
-                .with_min_size(900., 580.)
-                .with_background(first_background),
-        ),
+        // Banners are the only big textures; 64 MiB of GPU cache is plenty (default 256 MiB).
+        LaunchConfig::new()
+            .with_gpu_resource_cache_limit(GpuResourceCacheLimit::from_mb(64))
+            .with_window(
+                WindowConfig::new(app::app)
+                    .with_title("Dot Launcher")
+                    .with_size(1100., 700.)
+                    .with_min_size(900., 580.)
+                    .with_background(first_background),
+            ),
     )
 }

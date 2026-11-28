@@ -14,3 +14,4 @@ path = "src/main.rs"
 dl-core.workspace = true
 freya.workspace = true
 futures-channel.workspace = true
+bytes.workspace = true
