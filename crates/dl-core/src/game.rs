@@ -30,7 +30,10 @@ const RUNTIME_INDEX: &str =
     "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
 const ASSET_HOST: &str = "https://resources.download.minecraft.net";
 /// Hosts game files may come from (anything else in Mojang's JSON is refused)
-const OFFICIAL_HOSTS: [&str; 5] = [
+const OFFICIAL_HOSTS: [&str; 7] = [
+    // Fabric's official meta service and Maven (L3, only when a server asks for Fabric)
+    "meta.fabricmc.net",
+    "maven.fabricmc.net",
     "piston-meta.mojang.com",
     "piston-data.mojang.com",
     "launchermeta.mojang.com",
@@ -295,7 +298,7 @@ fn fetch_json_pinned(url: &str, sha1: &str, size: u64, path: &Path) -> GameResul
     serde_json::from_slice(&bytes).map_err(|_| unexpected("JSON"))
 }
 
-fn fetch_json(url: &str) -> GameResult<Value> {
+pub(crate) fn fetch_json(url: &str) -> GameResult<Value> {
     if !is_official(url) {
         return Err(GameError::Unexpected(format!("not an official address: {url}")));
     }
@@ -307,6 +310,29 @@ fn fetch_json(url: &str) -> GameResult<Value> {
         .read_to_string()
         .map_err(|e| GameError::Network(e.to_string()))?;
     serde_json::from_str(&text).map_err(|_| unexpected("JSON"))
+}
+
+/// A small text file (checksum files)
+pub(crate) fn fetch_text(url: &str) -> GameResult<String> {
+    if !is_official(url) {
+        return Err(GameError::Unexpected(format!("not an official address: {url}")));
+    }
+    let mut response = agent().get(url).call().map_err(|e| GameError::Network(e.to_string()))?;
+    response.body_mut().with_config().limit(4096).read_to_string().map_err(|e| GameError::Network(e.to_string()))
+}
+
+/// Size of a file from its `Content-Length`
+pub(crate) fn content_length(url: &str) -> GameResult<u64> {
+    if !is_official(url) {
+        return Err(GameError::Unexpected(format!("not an official address: {url}")));
+    }
+    let response = agent().head(url).call().map_err(|e| GameError::Network(e.to_string()))?;
+    response
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| unexpected("file size"))
 }
 
 // ---------- version, libraries, assets ----------
@@ -512,9 +538,22 @@ pub struct Prepared {
 
 /// Downloads and checks every file a version needs (game, libraries, assets, Java runtime).
 /// `progress(done, total)` counts bytes still to download; it starts at (0, 0) while checking.
-pub fn prepare(dirs: &GameDirs, id: &str, server_id: &str, progress: &(dyn Fn(u64, u64) + Sync), cancel: &AtomicBool) -> GameResult<Prepared> {
+/// `fabric`: `Some(loader version or None for latest stable)` when the server asks for Fabric.
+pub fn prepare(
+    dirs: &GameDirs,
+    id: &str,
+    fabric: Option<Option<&str>>,
+    server_id: &str,
+    progress: &(dyn Fn(u64, u64) + Sync),
+    cancel: &AtomicBool,
+) -> GameResult<Prepared> {
     progress(0, 0);
-    let version = version_json(dirs, id)?;
+    let mut version = version_json(dirs, id)?;
+    if let Some(loader) = fabric {
+        let profile = crate::fabric::profile(id, loader)?;
+        let libraries = crate::fabric::libraries(&profile)?;
+        version = crate::fabric::merge(&version, &profile, libraries)?;
+    }
     let plan = plan(dirs, &version)?;
     let (runtime, java) = runtime_plan(dirs, &plan.java_component)?;
     download_all(std::slice::from_ref(&plan.asset_index), &|_, _| {}, cancel)?;
@@ -766,7 +805,8 @@ mod tests {
         let dirs = GameDirs::new(&DataDirs::at(&root));
         let started = std::time::Instant::now();
         let last = Mutex::new(0u64);
-        let p = prepare(&dirs, "26.3", "test-server", &|done, total| {
+        let fabric = std::env::var("DL_TEST_FABRIC").ok().map(|_| None);
+        let p = prepare(&dirs, "26.3", fabric, "test-server", &|done, total| {
             let mut l = last.lock().unwrap();
             if done >= *l + 50 * 1024 * 1024 || done == total {
                 *l = done;
@@ -781,7 +821,23 @@ mod tests {
         eprintln!("{}", String::from_utf8_lossy(&out.stderr));
         // second run only checks
         let again = std::time::Instant::now();
-        prepare(&dirs, "26.3", "test-server", &|_, total| assert_eq!(total, 0), &AtomicBool::new(false)).unwrap();
+        prepare(&dirs, "26.3", fabric, "test-server", &|_, total| assert_eq!(total, 0), &AtomicBool::new(false)).unwrap();
+        // the launch command carries Fabric's main class when asked
+        let (_, args, _) = launch_command(&LaunchInput {
+            java: &p.java,
+            version: &p.version,
+            plan: &p.plan,
+            dirs: &dirs,
+            server_id: "test-server",
+            player_name: "Steve",
+            uuid: "0",
+            access_token: "0",
+            xuid: None,
+            client_id: "",
+            memory_mb: 2048,
+            join: None,
+        });
+        eprintln!("main class: {}", args.iter().find(|a| a.contains("client.main.Main") || a.contains("KnotClient")).unwrap());
         eprintln!("check only: {:?}", again.elapsed());
     }
 

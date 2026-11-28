@@ -8,11 +8,13 @@ pub mod accounts;
 pub mod assets;
 pub mod auth;
 pub mod distribution;
+pub mod fabric;
 pub mod game;
 pub mod notices;
 pub mod paths;
 pub mod settings;
 pub mod status;
+pub mod sync;
 
 pub use paths::DataDirs;
 pub use settings::{CloseBehavior, Settings, SettingsStore, ThemePreference};

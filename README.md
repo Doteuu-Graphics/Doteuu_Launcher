@@ -2,7 +2,7 @@
 
 **dot.** 생태계의 플레이어용 마인크래프트 **서버 런처** — 서버 관리자가 정해 둔 서버 목록에서 골라, 그 서버가 정한 모드·설정을 자동으로 맞추고 접속한다. Java 서버와 Bedrock 서버를 한 화면에서 다룬다.
 
-- 상태: 개발 초기 — 서버 목록·공지·Microsoft 로그인, Java 게임 준비(Mojang 공식 파일·자바 런타임)와 실행(선택한 서버로 바로 접속). Minecraft 로그인 승인 대기 중이라 실제 실행은 승인 뒤 확인한다. 모드 동기화(L3)와 Bedrock(L4)은 아직 없다.
+- 상태: 개발 초기 — 서버 목록·공지·Microsoft 로그인, Java 게임 준비(Mojang 공식 파일·자바 런타임)와 실행(선택한 서버로 바로 접속). Minecraft 로그인 승인 대기 중이라 실제 실행은 승인 뒤 확인한다. 서버가 정한 모드·설정 동기화와 Fabric 설치(L3)까지 된다. Bedrock(L4)은 아직 없다.
 - 플랫폼 목표: Windows x64 · macOS (Intel, Apple Silicon) · Linux x86_64
 - 기술: Rust, UI는 [Freya](https://freyaui.dev) (Skia로 직접 그림, 웹뷰 없음)
 - 생태계 원칙과 연동 계약: Doteuu Core의 `docs/ECOSYSTEM.md`, 배포 명세 `docs/specs/MANIFEST_V1.md` (Core 저장소는 공개 준비 중)
@@ -39,6 +39,13 @@ pwsh -File dev/run-dev.ps1 -Build
 - 서버의 `client-manifest.json`에 적힌 Minecraft 버전을 Mojang 공식 주소에서만 받고, Mojang이 알려 주는 SHA-1로 모두 검사한다: 버전 정보, 클라이언트, 라이브러리(이 OS에 맞는 것), 에셋, 로그 설정, 그 버전이 요구하는 **Mojang 자바 런타임**.
 - 받은 파일은 데이터 폴더의 `game/`에 두고 서버끼리 함께 쓴다. 서버마다 게임 폴더는 `instances/<서버 id>/`(세이브·옵션·로그)이다.
 - 실행할 때 선택한 서버 주소로 바로 접속한다(`--quickPlayMultiplayer`). 로그인과 정품 확인 없이는 실행하지 않는다.
+
+## 서버의 모드·설정 (L3)
+
+- 서버 채널의 `client-manifest.json`(Core 명세 v1)을 따른다. 경로 규칙을 모두 검사하고, 파일은 적힌 받을 곳에서 순서대로 받아 크기와 `sha256`/`sha512`를 확인한다(해시로 캐시).
+- `enforce` 파일은 늘 같게 맞추고, `initial` 파일(예: `options.txt`)은 없을 때만 놓는다. 선택 묶음은 기본값을 따른다.
+- 명세에서 빠진 파일과 `managedDirectories`(보통 `mods`)의 다른 파일은 **지우지 않고** 게임 폴더의 `.dot/removed/<시각>/`로 옮긴다. `saves`·`screenshots`·`logs`·`crash-reports`·`servers.dat`와 명세의 보호 경로는 건드리지 않는다.
+- `loader: fabric`이면 Fabric 공식 메타·메이븐에서 로더와 라이브러리를 받아(SHA-1·크기 검사) 바닐라 실행 정보에 합친다.
 
 ## 빌드
 

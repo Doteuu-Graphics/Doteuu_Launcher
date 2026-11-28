@@ -375,6 +375,10 @@ fn play_area(p: Palette, state: AppState, server: Server) -> Element {
             ))
             .font_size(12.5)
             .color(p.text),
+        PlayState::Syncing { done, total } => label()
+            .text(format!("서버의 모드·설정 맞추는 중… {done} / {total}"))
+            .font_size(12.5)
+            .color(p.text),
         PlayState::SigningIn => label().text("로그인을 확인하는 중…").font_size(12.5).color(p.text),
         PlayState::Started => label().text("게임을 실행했어요. 곧 서버로 접속해요.").font_size(12.5).color(p.key_text),
         PlayState::Waiting(t) => label().text(t.clone()).font_size(12.5).color(p.key_text),

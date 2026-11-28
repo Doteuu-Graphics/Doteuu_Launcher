@@ -1,0 +1,79 @@
+{
+  "format": "dot.client-manifest",
+  "schemaVersion": 1,
+  "id": "dot-local-java",
+  "name": "도트 로컬 야생 (개발용)",
+  "version": "0.2.0",
+  "createdAt": "2026-11-28T12:00:00+09:00",
+  "minecraft": {
+    "edition": "java",
+    "version": "26.3"
+  },
+  "loader": {
+    "type": "fabric",
+    "version": "0.20.1"
+  },
+  "java": {
+    "majorVersion": 25
+  },
+  "managedDirectories": [
+    "mods"
+  ],
+  "files": [
+    {
+      "path": "mods/fabric-api-0.167.0+26.3.jar",
+      "size": 1849354,
+      "hashes": {
+        "sha512": "c01532a9a46ae90f83fb57de265e884bbb46106a844e6d9db21d08d1713f360e0a987255d5d965697465fe3910798af6c5dcf64ed3d34e85064ca41b7bff3d20"
+      },
+      "sources": [
+        {
+          "url": "https://cdn.modrinth.com/data/P7dR8mSH/versions/lPHkrIVF/fabric-api-0.167.0%2B26.3.jar"
+        }
+      ],
+      "origin": {
+        "provider": "modrinth",
+        "projectId": "P7dR8mSH",
+        "versionId": "lPHkrIVF"
+      },
+      "meta": {
+        "name": "Fabric API",
+        "version": "0.167.0+26.3"
+      }
+    },
+    {
+      "path": "mods/sodium-fabric-0.9.4-beta.2+mc26.3.jar",
+      "size": 1917754,
+      "hashes": {
+        "sha512": "cddda6106e8bffe38497b8da399d21f5d698e339a4485bc80147ccd94db74eb711106ee82e2483947d3343c835597f20d58088433fffc98acc15ce6b6beb3ad7"
+      },
+      "sources": [
+        {
+          "url": "https://cdn.modrinth.com/data/AANobbMI/versions/B2hHu7Uv/sodium-fabric-0.9.4-beta.2%2Bmc26.3.jar"
+        }
+      ],
+      "origin": {
+        "provider": "modrinth",
+        "projectId": "AANobbMI",
+        "versionId": "B2hHu7Uv"
+      },
+      "meta": {
+        "name": "Sodium",
+        "version": "mc26.3-0.9.4-beta.2-fabric"
+      }
+    },
+    {
+      "path": "options.txt",
+      "size": 22,
+      "hashes": {
+        "sha256": "c01997a54112b2fea6102fbf8cd58e63dde86f5a5f7a5612a8d6d711233db4f7"
+      },
+      "sources": [
+        {
+          "url": "objects/c0/c01997a54112b2fea6102fbf8cd58e63dde86f5a5f7a5612a8d6d711233db4f7"
+        }
+      ],
+      "sync": "initial"
+    }
+  ]
+}

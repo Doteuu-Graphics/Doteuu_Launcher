@@ -1,2 +1,3 @@
 # Hash-pinned development objects must keep their exact bytes (no line-ending conversion)
 dev/objects/** -text
+dev/client-*.json -text
