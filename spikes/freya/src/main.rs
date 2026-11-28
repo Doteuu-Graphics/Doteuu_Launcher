@@ -2,9 +2,45 @@
 //! compare stacks (start time, memory, size, look). Not product code.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::time::Duration;
+use std::{sync::OnceLock, time::Duration};
 
-use freya::prelude::*;
+use freya::{animation::*, prelude::*};
+
+/// Motion test mode (env `DL_SPIKE_MOTION=1`): a large background image drifts
+/// back and forth like a parallax background and the server cards pulse, so the
+/// cost of continuous animation can be measured.
+fn motion() -> bool {
+    static MOTION: OnceLock<bool> = OnceLock::new();
+    *MOTION.get_or_init(|| std::env::var_os("DL_SPIKE_MOTION").is_some())
+}
+
+static BG_IMAGE: &[u8] = include_bytes!("../../assets/bg.png");
+
+#[derive(PartialEq)]
+struct MotionBg;
+
+impl Component for MotionBg {
+    fn render(&self) -> impl IntoElement {
+        let anim = use_animation(|conf| {
+            conf.on_creation(OnCreation::Run);
+            conf.on_finish(OnFinish::reverse());
+            AnimNum::new(-80., 0.).time(4000).ease(Ease::InOut)
+        });
+        let x = anim.get().value();
+        rect()
+            .position(Position::new_absolute().top(0.).left(0.))
+            .width(Size::fill())
+            .height(Size::fill())
+            .overflow(Overflow::Clip)
+            .child(
+                ImageViewer::new(BG_IMAGE)
+                    .width(Size::px(1500.))
+                    .height(Size::px(940.))
+                    .offset_x(x)
+                    .opacity(0.55),
+            )
+    }
+}
 
 const BG: (u8, u8, u8) = (18, 20, 17);
 const SIDEBAR: (u8, u8, u8) = (23, 26, 22);
@@ -70,6 +106,7 @@ fn app() -> impl IntoElement {
                 .width(Size::fill())
                 .height(Size::fill())
                 .content(Content::Flex)
+                .children(motion().then_some(MotionBg))
                 .child(
                     rect()
                         .width(Size::fill())
@@ -168,7 +205,7 @@ fn hero(start: impl Fn(Event<PressEventData>) + 'static) -> impl IntoElement {
         .width(Size::fill())
         .height(Size::px(220.))
         .corner_radius(24.)
-        .background(SURFACE)
+        .background(if motion() { Color::from((30, 34, 28, 0.72)) } else { SURFACE.into() })
         .padding(Gaps::new_all(28.))
         .content(Content::Flex)
         .child(
@@ -234,10 +271,19 @@ struct ServerCard {
 impl Component for ServerCard {
     fn render(&self) -> impl IntoElement {
         let mut hover = use_state(|| false);
+        let pulse = use_animation(|conf| {
+            if motion() {
+                conf.on_creation(OnCreation::Run);
+                conf.on_finish(OnFinish::reverse());
+            }
+            AnimNum::new(1., 0.6).time(1200).ease(Ease::InOut)
+        });
+        let opacity = if motion() { pulse.get().value() } else { 1. };
         rect()
             .width(Size::flex(1.))
             .height(Size::px(150.))
             .corner_radius(18.)
+            .opacity(opacity)
             .background(if *hover.read() { SURFACE_2 } else { SURFACE })
             .padding(Gaps::new_all(20.))
             .spacing(6.)

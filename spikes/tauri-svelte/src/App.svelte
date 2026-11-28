@@ -7,6 +7,8 @@
     { name: "도트 마을", sub: "Bedrock 1.26.66", edition: "Bedrock", players: "4 / 30" },
   ];
 
+  // Motion test mode (?motion=1, set from DL_SPIKE_MOTION), same as the Freya spike.
+  const motion = new URLSearchParams(location.search).has("motion");
   let page = $state(0);
   let job = $state({ kind: "idle", pct: 0 });
   let timer;
@@ -36,7 +38,7 @@
   const labels = [...nav, ...bottomNav];
 </script>
 
-<div class="shell">
+<div class="shell" class:motion>
   <aside>
     <div class="brand">dot<i></i></div>
     <nav>
@@ -52,6 +54,7 @@
   </aside>
 
   <div class="main">
+    {#if motion}<div class="motion-bg"></div>{/if}
     <main>
       <section class="hero">
         <div class="hero-text">
@@ -120,7 +123,13 @@
   nav button { padding: 10px 12px; border-radius: 10px; }
   nav button:hover { background: var(--surface); }
   nav button.active { background: var(--key-soft); color: var(--key); font-weight: 600; }
-  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; overflow: hidden; }
+  main, .task { position: relative; }
+  .motion-bg { position: absolute; top: 0; left: 0; width: 1500px; height: 940px; background: url(/bg.png) 0 0 / 100% 100%; opacity: .55; animation: drift 4s ease-in-out infinite alternate; }
+  @keyframes drift { from { transform: translateX(-80px); } to { transform: translateX(0); } }
+  .motion .hero { background: rgba(30, 34, 28, .72); }
+  .motion .card:not(.add) { animation: pulse 1.2s ease-in-out infinite alternate; }
+  @keyframes pulse { from { opacity: 1; } to { opacity: .6; } }
   main { flex: 1; padding: 28px; display: flex; flex-direction: column; gap: 22px; overflow: auto; }
   .hero { height: 220px; box-sizing: border-box; background: var(--surface); border-radius: 24px; padding: 28px; display: flex; flex-direction: column; }
   .hero-text { flex: 1; display: flex; flex-direction: column; gap: 8px; }
