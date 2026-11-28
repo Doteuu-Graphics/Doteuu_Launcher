@@ -18,7 +18,8 @@ fn main() {
         }
         let Ok(text) = std::fs::read_to_string(&env_file) else { continue };
         let value = text.lines().find_map(|line| {
-            let (k, v) = line.trim().split_once('=')?;
+            // Notepad may save UTF-8 with a byte order mark
+            let (k, v) = line.trim_start_matches('\u{feff}').trim().split_once('=')?;
             (k.trim() == key).then(|| v.trim().trim_matches('"').to_owned())
         });
         if let Some(value) = value.filter(|v| !v.is_empty()) {
