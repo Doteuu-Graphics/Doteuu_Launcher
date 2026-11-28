@@ -1,0 +1,16 @@
+[package]
+name = "dl-spike-freya"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+freya = "0.5"
+futures-timer = "3"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+opt-level = 3
