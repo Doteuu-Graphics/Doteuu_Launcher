@@ -31,6 +31,8 @@ enum SignIn {
     /// Checking Xbox and Minecraft
     Checking,
     Done(String),
+    /// Not an error: Mojang has not approved the app ID yet
+    Waiting(String),
     Failed(String),
 }
 
@@ -85,6 +87,7 @@ impl Component for Account {
                 accounts.set(list);
                 sign_in.set(SignIn::Done(name));
             }
+            Err(e @ AccountError::Auth(AuthError::NotApproved)) => sign_in.set(SignIn::Waiting(problem_text(&e))),
             Err(e) => sign_in.set(SignIn::Failed(problem_text(&e))),
         };
 
@@ -162,6 +165,7 @@ impl Component for Account {
             ),
             SignIn::Checking => Some(label().text("확인하는 중…").color(p.muted).into_element()),
             SignIn::Done(name) => Some(label().text(format!("{name} 계정으로 로그인했어요.")).color(p.key_text).into_element()),
+            SignIn::Waiting(text) => Some(label().text(text.clone()).color(p.key_text).into_element()),
             SignIn::Failed(text) => Some(label().text(text.clone()).color(p.danger).into_element()),
         };
 
