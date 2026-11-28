@@ -8,6 +8,7 @@ pub mod accounts;
 pub mod assets;
 pub mod auth;
 pub mod distribution;
+pub mod game;
 pub mod notices;
 pub mod paths;
 pub mod settings;

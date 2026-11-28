@@ -25,10 +25,10 @@
           "id": "stable",
           "name": "안정",
           "manifest": {
-            "url": "survival/stable/client-manifest.json",
-            "size": 1024,
+            "url": "objects/9c/9c69961c6c1454808efb149f6c780dde4e2a0968827f3ef9148b3053892b1eaa",
+            "size": 320,
             "hashes": {
-              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              "sha256": "9c69961c6c1454808efb149f6c780dde4e2a0968827f3ef9148b3053892b1eaa"
             }
           }
         }

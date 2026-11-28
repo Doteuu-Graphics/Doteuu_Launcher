@@ -11,6 +11,7 @@ use dl_core::{
 use freya::prelude::*;
 
 use crate::{
+    play::PlayState,
     app::{AppState, Live, Notices, ServerList, TOP_BAR},
     notice_view::NoticeOverlay,
     palette::Palette,
@@ -342,6 +343,8 @@ impl Component for Hero {
                         }),
                     })
                     .into_element()
+            } else if server.edition == Edition::Java {
+                play_area(p, self.state, server.clone())
             } else {
                 rect()
                     .horizontal()
@@ -349,10 +352,56 @@ impl Component for Hero {
                     .spacing(14.)
                     .margin(Gaps::new(6., 0., 0., 0.))
                     .child(PrimaryButton { p, text: "플레이", enabled: false, on_press: EventHandler::new(|_| {}) })
-                    .child(label().text("게임 준비와 실행은 다음 단계(L2·L3)에서 만들어요.").font_size(12.5).color(p.muted))
+                    .child(label().text("Bedrock 실행은 다음 단계(L4)에서 만들어요.").font_size(12.5).color(p.muted))
                     .into_element()
             })
     }
+}
+
+/// Play button, progress and result for a Java server (L2)
+fn play_area(p: Palette, state: AppState, server: Server) -> Element {
+    let current = state.play.read().clone();
+    let busy = current.busy();
+    let cancel = state.play_cancel.read().clone();
+    let status = match &current {
+        PlayState::Idle => label().text("처음에는 게임 파일(약 1GB)을 받아요. 다음부터는 바뀐 것만 확인해요.").font_size(12.5).color(p.muted),
+        PlayState::Checking => label().text("게임 파일을 확인하는 중…").font_size(12.5).color(p.text),
+        PlayState::Downloading { done, total } => label()
+            .text(format!(
+                "게임 파일 받는 중… {} / {} MB ({}%)",
+                done >> 20,
+                total >> 20,
+                if *total > 0 { done * 100 / total } else { 0 }
+            ))
+            .font_size(12.5)
+            .color(p.text),
+        PlayState::SigningIn => label().text("로그인을 확인하는 중…").font_size(12.5).color(p.text),
+        PlayState::Started => label().text("게임을 실행했어요. 곧 서버로 접속해요.").font_size(12.5).color(p.key_text),
+        PlayState::Waiting(t) => label().text(t.clone()).font_size(12.5).color(p.key_text),
+        PlayState::Failed(t) => label().text(t.clone()).font_size(12.5).color(p.danger),
+    };
+    let on_play = {
+        let server = server.clone();
+        let cancel = cancel.clone();
+        move |_| crate::play::start(state, server.clone(), cancel.clone())
+    };
+    rect()
+        .horizontal()
+        .cross_align(Alignment::Center)
+        .spacing(14.)
+        .margin(Gaps::new(6., 0., 0., 0.))
+        .child(PrimaryButton { p, text: if busy { "준비 중…" } else { "플레이" }, enabled: !busy, on_press: EventHandler::new(on_play) })
+        .child(status)
+        .children(busy.then(|| {
+            let cancel = cancel.clone();
+            GlassButton {
+                p,
+                text: "취소",
+                on_press: EventHandler::new(move |_| cancel.store(true, std::sync::atomic::Ordering::Relaxed)),
+            }
+            .into_element()
+        }))
+        .into_element()
 }
 
 fn notice_strip(

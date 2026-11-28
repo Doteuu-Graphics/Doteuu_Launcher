@@ -113,6 +113,9 @@ pub struct AppState {
     pub picker_open: State<bool>,
     /// Signed-in Microsoft accounts (names only; tokens are in the OS credential store)
     pub accounts: State<dl_core::accounts::AccountList>,
+    /// Play button progress (L2)
+    pub play: State<crate::play::PlayState>,
+    pub play_cancel: State<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl AppState {
@@ -281,6 +284,8 @@ pub fn app() -> impl IntoElement {
         notice_images: use_state(HashMap::new),
         picker_open: use_state(|| false),
         accounts: use_state(|| dl_core::accounts::os_store(&boot().dirs).load()),
+        play: use_state(|| crate::play::PlayState::Idle),
+        play_cancel: use_state(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))),
     };
     use_hook(move || reload_servers(state));
 

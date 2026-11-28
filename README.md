@@ -2,7 +2,7 @@
 
 **dot.** 생태계의 플레이어용 마인크래프트 **서버 런처** — 서버 관리자가 정해 둔 서버 목록에서 골라, 그 서버가 정한 모드·설정을 자동으로 맞추고 접속한다. Java 서버와 Bedrock 서버를 한 화면에서 다룬다.
 
-- 상태: 개발 초기 (서버 목록·설정). 아직 게임을 실행하지 않는다.
+- 상태: 개발 초기 — 서버 목록·공지·Microsoft 로그인, Java 게임 준비(Mojang 공식 파일·자바 런타임)와 실행(선택한 서버로 바로 접속). Minecraft 로그인 승인 대기 중이라 실제 실행은 승인 뒤 확인한다. 모드 동기화(L3)와 Bedrock(L4)은 아직 없다.
 - 플랫폼 목표: Windows x64 · macOS (Intel, Apple Silicon) · Linux x86_64
 - 기술: Rust, UI는 [Freya](https://freyaui.dev) (Skia로 직접 그림, 웹뷰 없음)
 - 생태계 원칙과 연동 계약: Doteuu Core의 `docs/ECOSYSTEM.md`, 배포 명세 `docs/specs/MANIFEST_V1.md` (Core 저장소는 공개 준비 중)
@@ -33,6 +33,12 @@ pwsh -File dev/run-dev.ps1 -Build
 ```
 
 개발용 서버 목록(`dev/distribution.json`), 시험용 공지(`dev/notices/`), 상태 응답 시험 서버(`dev/fake_status.py`, Python 필요)로 실행한다. 런처 데이터는 임시 폴더에만 쓴다.
+
+## 게임 파일 (Java)
+
+- 서버의 `client-manifest.json`에 적힌 Minecraft 버전을 Mojang 공식 주소에서만 받고, Mojang이 알려 주는 SHA-1로 모두 검사한다: 버전 정보, 클라이언트, 라이브러리(이 OS에 맞는 것), 에셋, 로그 설정, 그 버전이 요구하는 **Mojang 자바 런타임**.
+- 받은 파일은 데이터 폴더의 `game/`에 두고 서버끼리 함께 쓴다. 서버마다 게임 폴더는 `instances/<서버 id>/`(세이브·옵션·로그)이다.
+- 실행할 때 선택한 서버 주소로 바로 접속한다(`--quickPlayMultiplayer`). 로그인과 정품 확인 없이는 실행하지 않는다.
 
 ## 빌드
 

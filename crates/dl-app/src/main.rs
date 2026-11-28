@@ -5,6 +5,7 @@ mod app;
 mod home;
 mod notice_view;
 mod pages;
+mod play;
 mod palette;
 mod widgets;
 
