@@ -1,0 +1,722 @@
+//! The server list the administrator publishes: `distribution.json` (Doteuu Core
+//! MANIFEST_V1 §7). The launcher shows only these servers (decision D-L5).
+//!
+//! Where the file comes from is fixed by the administrator, never by the player:
+//! 1. `DL_DISTRIBUTION` environment variable (development and tests; https URL or local file),
+//! 2. `launcher.json` next to the executable: `{ "distribution": "https://…" }`,
+//! 3. `DL_DISTRIBUTION_URL` set when the launcher was built.
+//!
+//! The last document that loaded fine is cached so the list still shows offline.
+//!
+//! Note: these types live here until a second product reads the same file; then
+//! they move to Core's `dot-manifest` crate (Core rule: no premature sharing).
+
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use crate::DataDirs;
+
+pub const DISTRIBUTION_ENV: &str = "DL_DISTRIBUTION";
+pub const LAUNCHER_CONFIG_FILE: &str = "launcher.json";
+/// Readers may refuse manifests larger than this (MANIFEST_V1 §2.1).
+pub const MAX_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
+const SUPPORTED_SCHEMA_VERSION: u64 = 1;
+
+/// Where the distribution document lives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Location {
+    Remote(Url),
+    File(PathBuf),
+}
+
+impl std::fmt::Display for Location {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Location::Remote(url) => write!(f, "{url}"),
+            Location::File(path) => write!(f, "{}", path.display()),
+        }
+    }
+}
+
+/// Who chose the location.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Environment,
+    LauncherConfig,
+    BuiltIn,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    pub location: Location,
+    pub origin: Origin,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum SourceError {
+    #[error("{origin:?}: the distribution address must start with https:// ({value})")]
+    NotHttps { origin: Origin, value: String },
+    #[error("{0} is not valid JSON or has no \"distribution\" field")]
+    BadLauncherConfig(String),
+}
+
+/// Picks the distribution location. Inputs are passed in so tests do not touch
+/// process-wide state; [`Source::from_environment`] supplies the real ones.
+pub fn resolve_source(
+    env_value: Option<&str>,
+    launcher_config: Option<(&Path, &str)>,
+    built_in: Option<&str>,
+) -> Result<Option<Source>, SourceError> {
+    if let Some(value) = env_value.map(str::trim).filter(|v| !v.is_empty()) {
+        let location = if value.starts_with("https://") {
+            Location::Remote(parse_https(value, Origin::Environment)?)
+        } else if value.contains("://") {
+            return Err(SourceError::NotHttps {
+                origin: Origin::Environment,
+                value: value.into(),
+            });
+        } else {
+            Location::File(PathBuf::from(value))
+        };
+        return Ok(Some(Source {
+            location,
+            origin: Origin::Environment,
+        }));
+    }
+    if let Some((path, text)) = launcher_config {
+        #[derive(Deserialize)]
+        struct LauncherConfig {
+            distribution: String,
+        }
+        let config: LauncherConfig = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+            .map_err(|_| SourceError::BadLauncherConfig(path.display().to_string()))?;
+        let url = parse_https(config.distribution.trim(), Origin::LauncherConfig)?;
+        return Ok(Some(Source {
+            location: Location::Remote(url),
+            origin: Origin::LauncherConfig,
+        }));
+    }
+    if let Some(value) = built_in.map(str::trim).filter(|v| !v.is_empty()) {
+        let url = parse_https(value, Origin::BuiltIn)?;
+        return Ok(Some(Source {
+            location: Location::Remote(url),
+            origin: Origin::BuiltIn,
+        }));
+    }
+    Ok(None)
+}
+
+fn parse_https(value: &str, origin: Origin) -> Result<Url, SourceError> {
+    Url::parse(value)
+        .ok()
+        .filter(|u| u.scheme() == "https" && u.host().is_some())
+        .ok_or_else(|| SourceError::NotHttps {
+            origin,
+            value: value.into(),
+        })
+}
+
+impl Source {
+    /// Reads the environment variable, `launcher.json` beside the executable and the build-time value.
+    pub fn from_environment() -> Result<Option<Source>, SourceError> {
+        let env_value = std::env::var(DISTRIBUTION_ENV).ok();
+        let config = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join(LAUNCHER_CONFIG_FILE)))
+            .and_then(|path| std::fs::read_to_string(&path).ok().map(|text| (path, text)));
+        resolve_source(
+            env_value.as_deref(),
+            config.as_ref().map(|(p, t)| (p.as_path(), t.as_str())),
+            option_env!("DL_DISTRIBUTION_URL"),
+        )
+    }
+}
+
+// ---------------------------------------------------------------- document
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edition {
+    Java,
+    Bedrock,
+}
+
+impl Edition {
+    pub fn default_port(self) -> u16 {
+        match self {
+            Edition::Java => 25565,
+            Edition::Bedrock => 19132,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Edition::Java => "Java",
+            Edition::Bedrock => "Bedrock",
+        }
+    }
+}
+
+/// A file pointer with size and hashes (MANIFEST_V1 §7.3); `url` is already resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reference {
+    pub location: Location,
+    pub size: u64,
+    pub sha256: Option<String>,
+    pub sha512: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Channel {
+    pub id: String,
+    pub name: String,
+    pub manifest: Reference,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Server {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub edition: Edition,
+    pub host: String,
+    pub port: u16,
+    pub icon: Option<Reference>,
+    pub channels: Vec<Channel>,
+    /// Index into `channels`.
+    pub default_channel: usize,
+}
+
+impl Server {
+    pub fn address(&self) -> String {
+        if self.port == self.edition.default_port() {
+            self.host.clone()
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Distribution {
+    pub id: String,
+    pub name: Option<String>,
+    pub servers: Vec<Server>,
+    /// Servers left out because this launcher does not know their edition (MANIFEST_V1 §2.3).
+    pub skipped: Vec<String>,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum DocumentError {
+    #[error("not valid JSON: {0}")]
+    Json(String),
+    #[error("this is not a dot. distribution file (format {0:?})")]
+    WrongFormat(Option<String>),
+    #[error("made for a newer launcher (schemaVersion {0}); please update the launcher")]
+    NewerSchema(u64),
+    #[error("{0}")]
+    Invalid(String),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawDistribution {
+    format: Option<String>,
+    schema_version: Option<u64>,
+    id: Option<String>,
+    name: Option<String>,
+    servers: Option<Vec<RawServer>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawServer {
+    id: Option<String>,
+    name: Option<String>,
+    description: Option<String>,
+    edition: Option<String>,
+    address: Option<RawAddress>,
+    icon: Option<RawReference>,
+    #[serde(default)]
+    channels: Vec<RawChannel>,
+    default_channel: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawAddress {
+    host: Option<String>,
+    port: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct RawChannel {
+    id: Option<String>,
+    name: Option<String>,
+    manifest: Option<RawReference>,
+}
+
+#[derive(Deserialize)]
+struct RawReference {
+    url: Option<String>,
+    size: Option<u64>,
+    #[serde(default)]
+    hashes: RawHashes,
+}
+
+#[derive(Deserialize, Default)]
+struct RawHashes {
+    sha256: Option<String>,
+    sha512: Option<String>,
+}
+
+fn invalid(msg: impl Into<String>) -> DocumentError {
+    DocumentError::Invalid(msg.into())
+}
+
+fn valid_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn hex_of_len(value: &Option<String>, len: usize) -> bool {
+    value
+        .as_ref()
+        .is_none_or(|v| v.len() == len && v.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
+/// Resolves a reference URL against the document location (MANIFEST_V1 §2.8):
+/// absolute `https:` or a relative path without `..` and not starting with `//`.
+pub fn resolve_reference_url(base: &Location, value: &str) -> Result<Location, String> {
+    if value.is_empty() || value.chars().any(char::is_whitespace) {
+        return Err(format!("bad address {value:?}"));
+    }
+    if value.starts_with("https://") {
+        return Url::parse(value)
+            .ok()
+            .filter(|u| u.host().is_some())
+            .map(Location::Remote)
+            .ok_or_else(|| format!("bad address {value:?}"));
+    }
+    let has_scheme = value.split_once(':').is_some_and(|(scheme, _)| {
+        !scheme.is_empty()
+            && !scheme.contains('/')
+            && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+    });
+    if has_scheme || value.starts_with("//") || value.starts_with('/') || value.starts_with('\\') {
+        return Err(format!("only https:// or relative addresses are allowed: {value:?}"));
+    }
+    let path_part = value.split(['?', '#']).next().unwrap_or_default();
+    if path_part.split('/').any(|seg| seg == "..") {
+        return Err(format!("relative address must not contain '..': {value:?}"));
+    }
+    match base {
+        Location::Remote(url) => url
+            .join(value)
+            .map(Location::Remote)
+            .map_err(|e| format!("{value:?}: {e}")),
+        Location::File(path) => {
+            let dir = path.parent().unwrap_or(Path::new("."));
+            Ok(Location::File(dir.join(path_part)))
+        }
+    }
+}
+
+fn reference(base: &Location, raw: RawReference, what: &str) -> Result<Reference, DocumentError> {
+    let url = raw.url.ok_or_else(|| invalid(format!("{what}: url is missing")))?;
+    let size = raw.size.ok_or_else(|| invalid(format!("{what}: size is missing")))?;
+    if raw.hashes.sha256.is_none() && raw.hashes.sha512.is_none() {
+        return Err(invalid(format!("{what}: needs a sha256 or sha512 hash")));
+    }
+    if !hex_of_len(&raw.hashes.sha256, 64) || !hex_of_len(&raw.hashes.sha512, 128) {
+        return Err(invalid(format!("{what}: hashes must be lowercase hex")));
+    }
+    let location = resolve_reference_url(base, &url).map_err(|e| invalid(format!("{what}: {e}")))?;
+    Ok(Reference {
+        location,
+        size,
+        sha256: raw.hashes.sha256,
+        sha512: raw.hashes.sha512,
+    })
+}
+
+/// Parses and checks a distribution document. `base` is where it came from, for relative addresses.
+pub fn parse(bytes: &[u8], base: &Location) -> Result<Distribution, DocumentError> {
+    let text = String::from_utf8_lossy(bytes);
+    let raw: RawDistribution =
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| DocumentError::Json(e.to_string()))?;
+    if raw.format.as_deref() != Some("dot.distribution") {
+        return Err(DocumentError::WrongFormat(raw.format));
+    }
+    match raw.schema_version {
+        Some(SUPPORTED_SCHEMA_VERSION) => {}
+        Some(v) if v > SUPPORTED_SCHEMA_VERSION => return Err(DocumentError::NewerSchema(v)),
+        other => return Err(invalid(format!("unsupported schemaVersion {other:?}"))),
+    }
+    let id = raw
+        .id
+        .filter(|id| valid_id(id))
+        .ok_or_else(|| invalid("id is missing or not a valid id"))?;
+    let raw_servers = raw.servers.ok_or_else(|| invalid("servers is missing"))?;
+
+    let mut servers: Vec<Server> = Vec::new();
+    let mut skipped = Vec::new();
+    for (i, s) in raw_servers.into_iter().enumerate() {
+        let where_ = format!("servers[{i}]");
+        let sid =
+            s.id.filter(|v| valid_id(v))
+                .ok_or_else(|| invalid(format!("{where_}: id is missing or invalid")))?;
+        let name = s
+            .name
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| invalid(format!("{sid}: name is missing")))?;
+        let edition = match s.edition.as_deref() {
+            Some("java") => Edition::Java,
+            Some("bedrock") => Edition::Bedrock,
+            Some(_) => {
+                skipped.push(name);
+                continue;
+            }
+            None => return Err(invalid(format!("{sid}: edition is missing"))),
+        };
+        if servers.iter().any(|other| other.id == sid) {
+            return Err(invalid(format!("server id {sid} is used twice")));
+        }
+        let address = s.address.ok_or_else(|| invalid(format!("{sid}: address is missing")))?;
+        let host = address
+            .host
+            .filter(|h| !h.is_empty() && h.len() <= 253 && !h.contains([' ', '/', ':']) || h.starts_with('['))
+            .ok_or_else(|| invalid(format!("{sid}: address.host is missing or contains a port")))?;
+        let port = match address.port {
+            None => edition.default_port(),
+            Some(p @ 1..=65535) => p as u16,
+            Some(p) => return Err(invalid(format!("{sid}: port {p} is out of range"))),
+        };
+        if s.channels.is_empty() {
+            return Err(invalid(format!("{sid}: needs at least one channel")));
+        }
+        let mut channels: Vec<Channel> = Vec::new();
+        for c in s.channels {
+            let cid =
+                c.id.filter(|v| valid_id(v))
+                    .ok_or_else(|| invalid(format!("{sid}: a channel id is invalid")))?;
+            if channels.iter().any(|other| other.id == cid) {
+                return Err(invalid(format!("{sid}: channel {cid} is used twice")));
+            }
+            let manifest = reference(
+                base,
+                c.manifest
+                    .ok_or_else(|| invalid(format!("{sid}/{cid}: manifest is missing")))?,
+                &format!("{sid}/{cid}"),
+            )?;
+            channels.push(Channel {
+                name: c.name.unwrap_or_else(|| cid.clone()),
+                id: cid,
+                manifest,
+            });
+        }
+        let default_channel = match s.default_channel {
+            None => 0,
+            Some(want) => channels
+                .iter()
+                .position(|c| c.id == want)
+                .ok_or_else(|| invalid(format!("{sid}: defaultChannel {want} is not one of its channels")))?,
+        };
+        let icon = s.icon.map(|r| reference(base, r, &format!("{sid}/icon"))).transpose()?;
+        servers.push(Server {
+            id: sid,
+            name,
+            description: s.description.filter(|d| !d.trim().is_empty()),
+            edition,
+            host,
+            port,
+            icon,
+            channels,
+            default_channel,
+        });
+    }
+    Ok(Distribution {
+        id,
+        name: raw.name,
+        servers,
+        skipped,
+    })
+}
+
+// ---------------------------------------------------------------- fetch + cache
+
+#[derive(Debug, thiserror::Error)]
+pub enum LoadError {
+    #[error("could not download the server list: {0}")]
+    Download(String),
+    #[error("could not read {path}: {message}")]
+    Read { path: String, message: String },
+    #[error("the server list is larger than {MAX_DOCUMENT_BYTES} bytes")]
+    TooLarge,
+    #[error("the server list is not usable: {0}")]
+    Document(#[from] DocumentError),
+}
+
+/// Downloads or reads the raw document.
+pub fn fetch(location: &Location) -> Result<Vec<u8>, LoadError> {
+    match location {
+        Location::File(path) => {
+            let meta = std::fs::metadata(path).map_err(|e| LoadError::Read {
+                path: path.display().to_string(),
+                message: e.to_string(),
+            })?;
+            if meta.len() > MAX_DOCUMENT_BYTES {
+                return Err(LoadError::TooLarge);
+            }
+            std::fs::read(path).map_err(|e| LoadError::Read {
+                path: path.display().to_string(),
+                message: e.to_string(),
+            })
+        }
+        Location::Remote(url) => {
+            let agent: ureq::Agent = ureq::Agent::config_builder()
+                .https_only(true)
+                .max_redirects(5)
+                .timeout_global(Some(Duration::from_secs(20)))
+                .user_agent(concat!("DotLauncher/", env!("CARGO_PKG_VERSION")))
+                .build()
+                .into();
+            let mut response = agent
+                .get(url.as_str())
+                .call()
+                .map_err(|e| LoadError::Download(e.to_string()))?;
+            response
+                .body_mut()
+                .with_config()
+                .limit(MAX_DOCUMENT_BYTES)
+                .read_to_vec()
+                .map_err(|e| LoadError::Download(e.to_string()))
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CacheFile {
+    source: String,
+    fetched_at: u64,
+    document: String,
+}
+
+/// Result of [`load`].
+#[derive(Debug, Clone)]
+pub struct Loaded {
+    pub distribution: Distribution,
+    /// Seconds since the Unix epoch when this copy was downloaded.
+    pub fetched_at: u64,
+    /// Present when the fresh copy failed and the cached one is shown instead.
+    pub stale_because: Option<String>,
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Loads the distribution, refreshing the cache, or falls back to the cached copy of the same source.
+pub fn load(dirs: &DataDirs, source: &Source) -> Result<Loaded, LoadError> {
+    let cache_path = dirs.distribution_cache_file();
+    let source_key = source.location.to_string();
+    let fresh = fetch(&source.location).and_then(|bytes| {
+        let distribution = parse(&bytes, &source.location)?;
+        Ok((bytes, distribution))
+    });
+    match fresh {
+        Ok((bytes, distribution)) => {
+            let fetched_at = now_secs();
+            let cache = CacheFile {
+                source: source_key,
+                fetched_at,
+                document: String::from_utf8_lossy(&bytes).into_owned(),
+            };
+            if let Ok(text) = serde_json::to_string(&cache) {
+                let _ = dirs.ensure();
+                let tmp = cache_path.with_extension("json.tmp");
+                if std::fs::write(&tmp, text).is_ok() {
+                    let _ = std::fs::rename(&tmp, &cache_path);
+                }
+            }
+            Ok(Loaded {
+                distribution,
+                fetched_at,
+                stale_because: None,
+            })
+        }
+        Err(error) => {
+            let cached = std::fs::read(&cache_path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<CacheFile>(&bytes).ok())
+                .filter(|c| c.source == source_key)
+                .and_then(|c| {
+                    parse(c.document.as_bytes(), &source.location)
+                        .ok()
+                        .map(|d| (d, c.fetched_at))
+                });
+            match cached {
+                Some((distribution, fetched_at)) => Ok(Loaded {
+                    distribution,
+                    fetched_at,
+                    stale_because: Some(error.to_string()),
+                }),
+                None => Err(error),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXAMPLE: &str = include_str!("../tests/fixtures/distribution.json");
+
+    fn base() -> Location {
+        Location::Remote(Url::parse("https://files.example.com/net/distribution.json").unwrap())
+    }
+
+    #[test]
+    fn parses_the_core_example() {
+        let d = parse(EXAMPLE.as_bytes(), &base()).unwrap();
+        assert_eq!(d.id, "dot-network");
+        assert_eq!(d.servers.len(), 1);
+        let s = &d.servers[0];
+        assert_eq!(s.edition, Edition::Java);
+        assert_eq!(s.address(), "play.example.com");
+        assert_eq!(s.channels.len(), 2);
+        assert_eq!(s.channels[s.default_channel].id, "stable");
+        assert_eq!(
+            s.channels[0].manifest.location,
+            Location::Remote(
+                Url::parse("https://files.example.com/net/dot-survival/stable/client-manifest.json").unwrap()
+            )
+        );
+    }
+
+    fn with_server(edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+        let mut v: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+        edit(&mut v["servers"][0]);
+        serde_json::to_vec(&v).unwrap()
+    }
+
+    #[test]
+    fn unknown_edition_is_skipped_not_fatal() {
+        let bytes = with_server(|s| s["edition"] = "pocket-ultra".into());
+        let d = parse(&bytes, &base()).unwrap();
+        assert!(d.servers.is_empty());
+        assert_eq!(d.skipped, vec!["도트 야생".to_string()]);
+    }
+
+    #[test]
+    fn newer_schema_is_refused() {
+        let mut v: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+        v["schemaVersion"] = 2.into();
+        assert_eq!(
+            parse(&serde_json::to_vec(&v).unwrap(), &base()),
+            Err(DocumentError::NewerSchema(2))
+        );
+    }
+
+    #[test]
+    fn bad_default_channel_and_unsafe_urls_are_refused() {
+        assert!(parse(&with_server(|s| s["defaultChannel"] = "dev".into()), &base()).is_err());
+        assert!(
+            parse(
+                &with_server(|s| s["channels"][0]["manifest"]["url"] = "http://x.example/a".into()),
+                &base()
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                &with_server(|s| s["channels"][0]["manifest"]["url"] = "../secret.json".into()),
+                &base()
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                &with_server(|s| s["address"]["host"] = "play.example.com:25565".into()),
+                &base()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn relative_urls_resolve_next_to_a_local_file() {
+        let base = Location::File(PathBuf::from("dist").join("distribution.json"));
+        assert_eq!(
+            resolve_reference_url(&base, "a/b.json").unwrap(),
+            Location::File(PathBuf::from("dist").join("a/b.json"))
+        );
+    }
+
+    #[test]
+    fn source_order_env_then_launcher_json_then_built_in() {
+        let cfg = (
+            Path::new("launcher.json"),
+            r#"{"distribution":"https://a.example/d.json"}"#,
+        );
+        let env = resolve_source(Some("C:/dev/d.json"), Some(cfg), Some("https://b.example/d.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(env.origin, Origin::Environment);
+        assert!(matches!(env.location, Location::File(_)));
+        let from_cfg = resolve_source(None, Some(cfg), Some("https://b.example/d.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(from_cfg.origin, Origin::LauncherConfig);
+        let built_in = resolve_source(None, None, Some("https://b.example/d.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(built_in.origin, Origin::BuiltIn);
+        assert_eq!(resolve_source(None, None, None).unwrap(), None);
+        assert!(
+            resolve_source(
+                None,
+                Some((Path::new("l.json"), r#"{"distribution":"http://a.example"}"#)),
+                None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn cached_copy_is_used_when_the_source_breaks() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = DataDirs::at(dir.path().join("data"));
+        let file = dir.path().join("distribution.json");
+        std::fs::write(&file, EXAMPLE).unwrap();
+        let source = Source {
+            location: Location::File(file.clone()),
+            origin: Origin::Environment,
+        };
+        let first = load(&dirs, &source).unwrap();
+        assert!(first.stale_because.is_none());
+        std::fs::remove_file(&file).unwrap();
+        let second = load(&dirs, &source).unwrap();
+        assert!(second.stale_because.is_some());
+        assert_eq!(second.distribution, first.distribution);
+        // A different source never reuses another source's cache.
+        let other = Source {
+            location: Location::File(dir.path().join("other.json")),
+            origin: Origin::Environment,
+        };
+        assert!(load(&dirs, &other).is_err());
+    }
+}

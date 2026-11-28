@@ -4,6 +4,7 @@
 //! inside `dl-app` only), so the logic can be tested headless and the UI can be
 //! replaced without touching it.
 
+pub mod distribution;
 pub mod paths;
 pub mod settings;
 

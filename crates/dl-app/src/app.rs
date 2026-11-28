@@ -1,6 +1,9 @@
-//! Window root: theme, sidebar and the current page.
+//! Window root: theme, sidebar, the administrator's server list and the current page.
 
-use dl_core::{Settings, ThemePreference};
+use dl_core::{
+    Settings, ThemePreference,
+    distribution::{self, Loaded, Source},
+};
 use freya::prelude::*;
 
 use crate::{boot, pages, palette::Palette};
@@ -8,27 +11,70 @@ use crate::{boot, pages, palette::Palette};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Home,
-    Servers,
-    Instances,
-    Content,
     Account,
     Settings,
 }
 
 impl Page {
-    const MAIN: [Page; 4] = [Page::Home, Page::Servers, Page::Instances, Page::Content];
+    const MAIN: [Page; 1] = [Page::Home];
     const BOTTOM: [Page; 2] = [Page::Account, Page::Settings];
 
     fn label(self) -> &'static str {
         match self {
-            Page::Home => "홈",
-            Page::Servers => "서버",
-            Page::Instances => "인스턴스",
-            Page::Content => "콘텐츠",
+            Page::Home => "서버",
             Page::Account => "계정",
             Page::Settings => "설정",
         }
     }
+}
+
+/// State of the server list (decision D-L5: it only comes from the administrator).
+#[derive(Debug, Clone)]
+pub enum ServerList {
+    /// No distribution location was set for this launcher.
+    NotConfigured,
+    /// The location set by the administrator is not usable.
+    BadSource(String),
+    Loading,
+    Failed(String),
+    Ready(Box<Loaded>),
+}
+
+impl PartialEq for ServerList {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (ServerList::Ready(a), ServerList::Ready(b)) => {
+                a.distribution == b.distribution && a.fetched_at == b.fetched_at && a.stale_because == b.stale_because
+            }
+            (ServerList::NotConfigured, ServerList::NotConfigured) | (ServerList::Loading, ServerList::Loading) => true,
+            (ServerList::BadSource(a), ServerList::BadSource(b)) | (ServerList::Failed(a), ServerList::Failed(b)) => {
+                a == b
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Loads the server list on a background thread (network or disk), then updates the UI.
+pub fn reload_servers(mut list: State<ServerList>) {
+    let source: Source = match &boot().source {
+        Ok(Some(source)) => source.clone(),
+        Ok(None) => return list.set(ServerList::NotConfigured),
+        Err(e) => return list.set(ServerList::BadSource(e.to_string())),
+    };
+    list.set(ServerList::Loading);
+    let (tx, rx) = futures_channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(distribution::load(&boot().dirs, &source));
+    });
+    spawn(async move {
+        let next = match rx.await {
+            Ok(Ok(loaded)) => ServerList::Ready(Box::new(loaded)),
+            Ok(Err(e)) => ServerList::Failed(e.to_string()),
+            Err(_) => ServerList::Failed("loading stopped unexpectedly".into()),
+        };
+        list.set(next);
+    });
 }
 
 /// Saves the settings and updates the UI. A failed save is shown in Settings.
@@ -50,6 +96,8 @@ pub fn app() -> impl IntoElement {
     let settings = use_state(|| boot().initial.clone());
     let problem = use_state(|| boot().problem.clone());
     let page = use_state(|| Page::Home);
+    let servers = use_state(|| ServerList::Loading);
+    use_hook(move || reload_servers(servers));
 
     let window = Platform::get().current_window();
     let os_dark = *window.preferred_theme.read() == PreferredTheme::Dark;
@@ -80,14 +128,16 @@ pub fn app() -> impl IntoElement {
         .child(Sidebar { p, page })
         .child(
             rect().width(Size::flex(1.)).height(Size::fill()).child(match current {
-                Page::Home => pages::Home { p, reduce_motion }.into_element(),
-                Page::Settings => pages::SettingsPage { p, settings, problem }.into_element(),
-                other => pages::Placeholder {
+                Page::Home => pages::Home {
                     p,
                     reduce_motion,
-                    page: other,
+                    servers,
+                    settings,
+                    problem,
                 }
                 .into_element(),
+                Page::Account => pages::Account { p, reduce_motion }.into_element(),
+                Page::Settings => pages::SettingsPage { p, settings, problem }.into_element(),
             }),
         )
 }
@@ -193,5 +243,3 @@ impl Component for NavItem {
             )
     }
 }
-
-pub(crate) use Page as AppPage;

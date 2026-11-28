@@ -72,7 +72,7 @@ pub fn chip(p: Palette, text: impl Into<String>, key: bool) -> impl IntoElement 
     rect()
         .padding(Gaps::new_symmetric(3., 10.))
         .corner_radius(99.)
-        .background(if key { p.key_soft } else { p.surface_2 })
+        .background(if key { p.key_soft } else { p.line })
         .child(
             label()
                 .text(text.into())

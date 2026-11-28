@@ -13,3 +13,4 @@ path = "src/main.rs"
 [dependencies]
 dl-core.workspace = true
 freya.workspace = true
+futures-channel.workspace = true

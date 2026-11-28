@@ -8,7 +8,10 @@ mod widgets;
 
 use std::sync::OnceLock;
 
-use dl_core::{DataDirs, Settings, SettingsStore, ThemePreference};
+use dl_core::{
+    DataDirs, Settings, SettingsStore, ThemePreference,
+    distribution::{Source, SourceError},
+};
 use freya::prelude::*;
 
 /// Things decided once at start-up, before the window opens.
@@ -18,6 +21,8 @@ pub struct Boot {
     pub initial: Settings,
     /// Shown in Settings when the data folder or settings file could not be used.
     pub problem: Option<String>,
+    /// Where the administrator's server list comes from (decision D-L5).
+    pub source: Result<Option<Source>, SourceError>,
 }
 
 static BOOT: OnceLock<Boot> = OnceLock::new();
@@ -43,11 +48,13 @@ fn main() {
         ThemePreference::Light => palette::Palette::light().bg,
         _ => palette::Palette::dark().bg,
     };
+    let source = Source::from_environment();
     let _ = BOOT.set(Boot {
         dirs,
         store,
         initial,
         problem,
+        source,
     });
 
     launch(

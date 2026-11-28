@@ -41,6 +41,11 @@ impl DataDirs {
         self.root.join("settings.json")
     }
 
+    /// Last distribution document that loaded fine (offline fallback).
+    pub fn distribution_cache_file(&self) -> PathBuf {
+        self.root.join("distribution.cache.json")
+    }
+
     /// Creates the root folder if it does not exist yet.
     pub fn ensure(&self) -> CoreResult<()> {
         std::fs::create_dir_all(&self.root).map_err(io_err("create folder", &self.root))

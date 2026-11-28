@@ -50,6 +50,8 @@ pub struct Settings {
     /// Hide the launcher window while a game runs.
     pub hide_while_playing: bool,
     pub close_behavior: CloseBehavior,
+    /// Server id picked last time, shown first on the next start.
+    pub last_server: Option<String>,
 }
 
 impl Default for Settings {
@@ -62,6 +64,7 @@ impl Default for Settings {
             parallax_background: false,
             hide_while_playing: true,
             close_behavior: CloseBehavior::Quit,
+            last_server: None,
         }
     }
 }

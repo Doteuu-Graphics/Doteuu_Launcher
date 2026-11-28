@@ -1,0 +1,43 @@
+{
+  "format": "dot.distribution",
+  "schemaVersion": 1,
+  "id": "dot-network",
+  "name": "도트 네트워크",
+  "updatedAt": "2026-11-28T12:00:00+09:00",
+  "generator": { "name": "Dot Publisher", "version": "0.1.0" },
+  "servers": [
+    {
+      "id": "dot-survival",
+      "name": "도트 야생",
+      "description": "Fabric 1.21.1 야생 서버",
+      "edition": "java",
+      "address": { "host": "play.example.com", "port": 25565 },
+      "icon": {
+        "url": "dot-survival/icon.png",
+        "size": 9120,
+        "hashes": { "sha256": "c2d4b446a44ce54fab8e01150e24dd24f3d850c7c14dcfe31f6321341dd86874" }
+      },
+      "channels": [
+        {
+          "id": "stable",
+          "name": "안정",
+          "manifest": {
+            "url": "dot-survival/stable/client-manifest.json",
+            "size": 3121,
+            "hashes": { "sha256": "da213421c7a87e33aa51579e2706dde08e786d43483575caa65390da04b8d90f" }
+          }
+        },
+        {
+          "id": "beta",
+          "name": "베타",
+          "manifest": {
+            "url": "https://files.example.com/dot-survival/beta/client-manifest.json",
+            "size": 3388,
+            "hashes": { "sha256": "93354845030274cd4bf1686abd60ab28ec52e1a792fa6f7ccb9cbd0ddff53d12" }
+          }
+        }
+      ],
+      "defaultChannel": "stable"
+    }
+  ]
+}

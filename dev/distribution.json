@@ -1,0 +1,108 @@
+{
+  "format": "dot.distribution",
+  "schemaVersion": 1,
+  "id": "dot-dev",
+  "name": "도트 개발용 배포",
+  "servers": [
+    {
+      "id": "dot-survival",
+      "name": "도트 야생",
+      "description": "Fabric 1.21.1 야생 서버 · 쉐이더 선택 설치",
+      "edition": "java",
+      "address": {
+        "host": "play.example.com"
+      },
+      "channels": [
+        {
+          "id": "stable",
+          "name": "안정",
+          "manifest": {
+            "url": "survival/stable/client-manifest.json",
+            "size": 1024,
+            "hashes": {
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        },
+        {
+          "id": "beta",
+          "name": "베타",
+          "manifest": {
+            "url": "survival/beta/client-manifest.json",
+            "size": 1024,
+            "hashes": {
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        }
+      ],
+      "defaultChannel": "stable"
+    },
+    {
+      "id": "dot-village",
+      "name": "도트 마을",
+      "description": "Bedrock 마을 서버 · 리소스팩 자동 적용",
+      "edition": "bedrock",
+      "address": {
+        "host": "bedrock.example.com",
+        "port": 19133
+      },
+      "channels": [
+        {
+          "id": "stable",
+          "name": "안정",
+          "manifest": {
+            "url": "village/stable/client-manifest.json",
+            "size": 1024,
+            "hashes": {
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "dot-creative",
+      "name": "도트 건축",
+      "description": "바닐라 크리에이티브",
+      "edition": "java",
+      "address": {
+        "host": "build.example.com",
+        "port": 25570
+      },
+      "channels": [
+        {
+          "id": "stable",
+          "name": "안정",
+          "manifest": {
+            "url": "creative/stable/client-manifest.json",
+            "size": 1024,
+            "hashes": {
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "dot-future",
+      "name": "미래 서버",
+      "edition": "hologram",
+      "address": {
+        "host": "future.example.com"
+      },
+      "channels": [
+        {
+          "id": "stable",
+          "manifest": {
+            "url": "future/client-manifest.json",
+            "size": 1024,
+            "hashes": {
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
