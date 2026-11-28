@@ -1,0 +1,149 @@
+//! Small shared pieces: enter transition, buttons, cards, setting rows.
+
+use freya::{animation::*, prelude::*};
+
+use crate::palette::Palette;
+
+/// Fade + slide-up when a screen appears. Event-driven only (L0 rule), and
+/// instant when the user asked for reduced motion.
+pub fn use_enter(reduce_motion: bool) -> (f32, f32) {
+    let anim = use_animation(move |conf| {
+        conf.on_creation(OnCreation::Run);
+        let (fade, slide) = if reduce_motion { (1, 1) } else { (180, 220) };
+        (
+            AnimNum::new(0., 1.).time(fade).ease(Ease::Out),
+            AnimNum::new(12., 0.).time(slide).ease(Ease::Out),
+        )
+    });
+    anim.get().value()
+}
+
+/// A page with a title, an optional description and its content, animated in.
+pub fn page(
+    p: Palette,
+    enter: (f32, f32),
+    title: &'static str,
+    description: Option<&'static str>,
+    body: impl IntoElement,
+) -> impl IntoElement {
+    let (opacity, offset) = enter;
+    ScrollView::new().width(Size::fill()).height(Size::fill()).child(
+        rect()
+            .width(Size::fill())
+            .padding(Gaps::new(28., 32., 32., 32.))
+            .spacing(20.)
+            .opacity(opacity)
+            .offset_y(offset)
+            .child(
+                rect()
+                    .spacing(6.)
+                    .child(
+                        label()
+                            .text(title)
+                            .font_size(28.)
+                            .font_weight(FontWeight::BOLD)
+                            .color(p.text),
+                    )
+                    .children(description.map(|d| label().text(d).color(p.muted))),
+            )
+            .child(body),
+    )
+}
+
+pub fn card(p: Palette) -> Rect {
+    rect()
+        .width(Size::fill())
+        .corner_radius(18.)
+        .background(p.surface)
+        .padding(Gaps::new_all(22.))
+        .spacing(10.)
+}
+
+pub fn section_title(p: Palette, text: &'static str) -> impl IntoElement {
+    label()
+        .text(text)
+        .font_size(13.)
+        .font_weight(FontWeight::SEMI_BOLD)
+        .color(p.muted)
+        .margin(Gaps::new(8., 0., 0., 2.))
+}
+
+pub fn chip(p: Palette, text: impl Into<String>, key: bool) -> impl IntoElement {
+    rect()
+        .padding(Gaps::new_symmetric(3., 10.))
+        .corner_radius(99.)
+        .background(if key { p.key_soft } else { p.surface_2 })
+        .child(
+            label()
+                .text(text.into())
+                .font_size(12.5)
+                .color(if key { p.key_text } else { p.muted }),
+        )
+}
+
+/// One row in Settings: text on the left, control on the right.
+pub fn setting_row(
+    p: Palette,
+    title: &'static str,
+    description: &'static str,
+    control: impl IntoElement,
+) -> impl IntoElement {
+    rect()
+        .width(Size::fill())
+        .horizontal()
+        .content(Content::Flex)
+        .cross_align(Alignment::Center)
+        .spacing(16.)
+        .corner_radius(14.)
+        .background(p.surface)
+        .padding(Gaps::new_symmetric(14., 18.))
+        .child(
+            rect()
+                .width(Size::flex(1.))
+                .spacing(2.)
+                .child(label().text(title).font_weight(FontWeight::SEMI_BOLD).color(p.text))
+                .child(label().text(description).font_size(12.5).color(p.muted)),
+        )
+        .child(control)
+}
+
+#[derive(PartialEq)]
+pub struct PrimaryButton {
+    pub p: Palette,
+    pub text: &'static str,
+    pub enabled: bool,
+    pub on_press: EventHandler<()>,
+}
+
+impl Component for PrimaryButton {
+    fn render(&self) -> impl IntoElement {
+        let mut hover = use_state(|| false);
+        let on_press = self.on_press.clone();
+        let enabled = self.enabled;
+        let p = self.p;
+        let background = if !enabled {
+            p.surface_2
+        } else if *hover.read() {
+            p.key_hover
+        } else {
+            p.key
+        };
+        rect()
+            .padding(Gaps::new_symmetric(10., 20.))
+            .corner_radius(12.)
+            .background(background)
+            .on_pointer_enter(move |_| hover.set(true))
+            .on_pointer_leave(move |_| hover.set(false))
+            .on_press(move |_| {
+                if enabled {
+                    on_press.call(())
+                }
+            })
+            .child(
+                label()
+                    .text(self.text)
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .color(if enabled { p.on_key } else { p.muted }),
+            )
+    }
+}
