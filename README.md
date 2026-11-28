@@ -25,6 +25,14 @@
 
 마지막으로 받은 목록은 데이터 폴더에 저장해 두고, 인터넷이 안 되면 그 목록을 보여 준다.
 
+## 개발용으로 실행해 보기 (Windows)
+
+```powershell
+pwsh -File dev/run-dev.ps1 -Build
+```
+
+개발용 서버 목록(`dev/distribution.json`), 시험용 공지(`dev/notices/`), 상태 응답 시험 서버(`dev/fake_status.py`, Python 필요)로 실행한다. 런처 데이터는 임시 폴더에만 쓴다.
+
 ## 빌드
 
 ```sh
