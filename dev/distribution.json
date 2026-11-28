@@ -25,10 +25,10 @@
           "id": "stable",
           "name": "안정",
           "manifest": {
-            "url": "client-0f6d7812ed0b.json",
-            "size": 2054,
+            "url": "client-79baebd40189.json",
+            "size": 3150,
             "hashes": {
-              "sha256": "0f6d7812ed0b68b72f823f72e0ae556a51be7900a9fec8db0fa1ffa19e30ff4f"
+              "sha256": "79baebd40189f82d693c5c0a22d2f99ed6076d645cd88553ed8336837f10a123"
             }
           }
         }

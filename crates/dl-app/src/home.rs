@@ -383,19 +383,103 @@ fn play_area(p: Palette, state: AppState, server: Server) -> Element {
         PlayState::Started => label().text("게임을 실행했어요. 곧 서버로 접속해요.").font_size(12.5).color(p.key_text),
         PlayState::Waiting(t) => label().text(t.clone()).font_size(12.5).color(p.key_text),
         PlayState::Failed(t) => label().text(t.clone()).font_size(12.5).color(p.danger),
+        PlayState::ConfirmHosts(hosts) => label()
+            .text(format!("이 서버는 처음 보는 곳에서도 파일을 받아요: {}. 허용할까요?", hosts.join(", ")))
+            .font_size(12.5)
+            .color(p.text),
+    };
+    let allow_hosts = match &current {
+        PlayState::ConfirmHosts(hosts) => Some(hosts.clone()),
+        _ => None,
     };
     let on_play = {
         let server = server.clone();
         let cancel = cancel.clone();
         move |_| crate::play::start(state, server.clone(), cancel.clone())
     };
+    let groups = state.options.read().get(&server.id).cloned().unwrap_or_default();
+    let group_row = (!groups.is_empty()).then(|| {
+        let server_id = server.id.clone();
+        rect()
+            .horizontal()
+            .cross_align(Alignment::Center)
+            .spacing(8.)
+            .child(label().text("선택 설치").font_size(12.5).color(p.muted))
+            .children(groups.into_iter().map(move |(g, on)| {
+                let server_id = server_id.clone();
+                let mut options = state.options;
+                let name = g.name.clone();
+                let button = GlassButton {
+                    p,
+                    text: if on { "켜짐" } else { "꺼짐" },
+                    on_press: EventHandler::new(move |_| {
+                        let game_dir = dl_core::game::GameDirs::new(&crate::boot().dirs).instance(&server_id);
+                        if dl_core::sync::set_group(&game_dir, &g.id, !on).is_ok()
+                            && let Some(list) = options.write().get_mut(&server_id)
+                            && let Some(entry) = list.iter_mut().find(|(x, _)| x.id == g.id)
+                        {
+                            entry.1 = !on;
+                        }
+                    }),
+                };
+                rect()
+                    .horizontal()
+                    .cross_align(Alignment::Center)
+                    .spacing(6.)
+                    .child(label().text(name).font_size(12.5).color(p.text))
+                    .child(button)
+                    .into_element()
+            }))
+            .into_element()
+    });
+    rect()
+        .spacing(8.)
+        .margin(Gaps::new(6., 0., 0., 0.))
+        .child(play_row(p, state, server, busy, cancel, status, allow_hosts, on_play))
+        .children(group_row.map(|row| {
+            rect()
+                .spacing(4.)
+                .child(row)
+                .child(label().text("바꾸면 다음 플레이 때 적용돼요.").font_size(12.).color(p.muted))
+                .into_element()
+        }))
+        .into_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn play_row(
+    p: Palette,
+    state: AppState,
+    server: Server,
+    busy: bool,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    status: Label,
+    allow_hosts: Option<Vec<String>>,
+    on_play: impl FnMut(()) + 'static,
+) -> Element {
     rect()
         .horizontal()
         .cross_align(Alignment::Center)
         .spacing(14.)
-        .margin(Gaps::new(6., 0., 0., 0.))
         .child(PrimaryButton { p, text: if busy { "준비 중…" } else { "플레이" }, enabled: !busy, on_press: EventHandler::new(on_play) })
         .child(status)
+        .children(allow_hosts.map(|hosts| {
+            let server = server.clone();
+            let cancel = cancel.clone();
+            GlassButton {
+                p,
+                text: "허용하고 계속",
+                on_press: EventHandler::new(move |_| {
+                    let game_dir = dl_core::game::GameDirs::new(&crate::boot().dirs).instance(&server.id);
+                    let mut play = state.play;
+                    match dl_core::sync::trust_hosts(&game_dir, &hosts) {
+                        Ok(()) => crate::play::start(state, server.clone(), cancel.clone()),
+                        Err(e) => play.set(PlayState::Failed(format!("허용을 저장하지 못했어요 ({e})."))),
+                    }
+                }),
+            }
+            .into_element()
+        }))
         .children(busy.then(|| {
             let cancel = cancel.clone();
             GlassButton {

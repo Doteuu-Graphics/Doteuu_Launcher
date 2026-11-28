@@ -52,7 +52,12 @@ pub struct Settings {
     pub close_behavior: CloseBehavior,
     /// Server id picked last time, shown first on the next start.
     pub last_server: Option<String>,
+    /// Memory for Minecraft: Java Edition (MiB, `-Xmx`)
+    pub game_memory_mb: u32,
 }
+
+/// Choices offered for [`Settings::game_memory_mb`]
+pub const GAME_MEMORY_CHOICES: [u32; 5] = [2048, 3072, 4096, 6144, 8192];
 
 impl Default for Settings {
     fn default() -> Self {
@@ -65,6 +70,7 @@ impl Default for Settings {
             hide_while_playing: true,
             close_behavior: CloseBehavior::Quit,
             last_server: None,
+            game_memory_mb: 4096,
         }
     }
 }

@@ -32,6 +32,10 @@ pub const DEFAULT_PROTECTED: [&str; 5] = ["saves", "screenshots", "logs", "crash
 const DOT_DIR: &str = ".dot";
 /// Largest single file the launcher downloads for a server
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Largest total an archive may unpack to when the manifest gives no `unpackedSize` (§3.2)
+const MAX_UNPACKED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// How the state file marks an archive folder
+const ARCHIVE_MARK: &str = "archive:";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SyncError {
@@ -65,6 +69,10 @@ pub struct ManifestFile {
     pub group: Option<String>,
     /// Display name (`meta.name`), when given
     pub name: Option<String>,
+    /// `type: "archive"`: a ZIP unpacked into the folder `path` (§3.2)
+    pub archive: bool,
+    /// Largest total size the archive may unpack to
+    pub unpacked_size: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,9 +223,11 @@ pub fn parse_client_manifest(bytes: &[u8], base: &Location) -> Result<ClientMani
     for f in doc["files"].as_array().ok_or_else(|| invalid("files is missing"))? {
         let path = str_field(f, "path")?;
         check_path(path, false).map_err(invalid)?;
-        if f["type"].as_str().is_some_and(|t| t != "file") {
-            return Err(invalid(format!("{path}: archive entries are not supported yet")));
-        }
+        let archive = match f["type"].as_str() {
+            None | Some("file") => false,
+            Some("archive") => true,
+            Some(other) => return Err(invalid(format!("{path}: unknown type {other}"))),
+        };
         if DEFAULT_PROTECTED.iter().any(|p| pattern_matches(p, path)) {
             return Err(invalid(format!("{path} is a protected path")));
         }
@@ -264,6 +274,8 @@ pub fn parse_client_manifest(bytes: &[u8], base: &Location) -> Result<ClientMani
             sync,
             group,
             name: f["meta"]["name"].as_str().map(str::to_owned),
+            archive,
+            unpacked_size: f["unpackedSize"].as_u64(),
         });
     }
     // A path must not be a folder of another path (mods/a.jar and mods/a.jar/b)
@@ -352,10 +364,15 @@ pub fn apply(
     let mut report = SyncReport::default();
     for f in &wanted {
         let target = game_dir.join(&f.path);
-        let exists = target.is_file();
-        let ok = match f.sync {
-            SyncPolicy::Initial => exists,
-            SyncPolicy::Enforce => file_hash(&target, &f.reference).as_deref() == Some(&wanted_hash(&f.reference)),
+        let ok = if f.archive {
+            // a folder: the record says which ZIP was unpacked there
+            let unpacked = previous.files.get(&f.path).map(String::as_str) == Some(&format!("{ARCHIVE_MARK}{}", wanted_hash(&f.reference)));
+            target.is_dir() && (f.sync == SyncPolicy::Initial || unpacked)
+        } else {
+            match f.sync {
+                SyncPolicy::Initial => target.is_file(),
+                SyncPolicy::Enforce => file_hash(&target, &f.reference).as_deref() == Some(&wanted_hash(&f.reference)),
+            }
         };
         if ok {
             report.kept += 1;
@@ -387,6 +404,12 @@ pub fn apply(
             continue;
         }
         let target = game_dir.join(path);
+        if hash.starts_with(ARCHIVE_MARK) {
+            if target.is_dir() {
+                to_remove.push(path.clone());
+            }
+            continue;
+        }
         if !target.is_file() {
             continue;
         }
@@ -398,6 +421,11 @@ pub fn apply(
             report.left_changed.push(path.clone());
         }
     }
+    let archive_dirs: Vec<String> = wanted.iter().filter(|f| f.archive).map(|f| format!("{}/", f.path.to_lowercase())).collect();
+    let in_archive = |rel: &str| {
+        let rel = rel.to_lowercase();
+        archive_dirs.iter().any(|d| rel.starts_with(d.as_str()))
+    };
     // managed folders: anything not wanted
     for dir in &manifest.managed {
         let root = game_dir.join(dir);
@@ -415,7 +443,7 @@ pub fn apply(
                     continue;
                 }
                 let rel = p.strip_prefix(game_dir).unwrap_or(&p).to_string_lossy().replace('\\', "/");
-                if !wanted_paths.contains(&rel.to_lowercase()) && !protected(&rel) && !to_remove.contains(&rel) {
+                if !wanted_paths.contains(&rel.to_lowercase()) && !in_archive(&rel) && !protected(&rel) && !to_remove.contains(&rel) {
                     to_remove.push(rel);
                 }
             }
@@ -435,7 +463,22 @@ pub fn apply(
     let mut state = SyncState::default();
     for f in &wanted {
         let target = game_dir.join(&f.path);
-        if let Some((_, bytes)) = fetched.iter().find(|(x, _)| x.path == f.path) {
+        if let Some((_, bytes)) = fetched.iter().find(|(x, _)| x.path == f.path)
+            && f.archive
+        {
+            // check everything first, then replace the folder as a whole
+            let limit = f.unpacked_size.unwrap_or(MAX_UNPACKED_BYTES).min(MAX_UNPACKED_BYTES);
+            check_zip(bytes, limit).map_err(|m| invalid(format!("{}: {m}", f.path)))?;
+            if target.exists() {
+                let aside = removed_dir.join(&f.path);
+                if let Some(parent) = aside.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| io(e, parent))?;
+                }
+                std::fs::rename(&target, &aside).map_err(|e| io(e, &target))?;
+            }
+            extract_zip(bytes, &target)?;
+            report.placed += 1;
+        } else if let Some((_, bytes)) = fetched.iter().find(|(x, _)| x.path == f.path) {
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| io(e, parent))?;
             }
@@ -455,7 +498,8 @@ pub fn apply(
             report.placed += 1;
         }
         if f.sync == SyncPolicy::Enforce {
-            state.files.insert(f.path.clone(), wanted_hash(&f.reference));
+            let mark = if f.archive { ARCHIVE_MARK } else { "" };
+            state.files.insert(f.path.clone(), format!("{mark}{}", wanted_hash(&f.reference)));
         }
     }
 
@@ -464,6 +508,106 @@ pub fn apply(
     let text = serde_json::to_vec_pretty(&state).expect("state serializes");
     std::fs::write(&state_path, text).map_err(|e| io(e, &state_path))?;
     Ok(report)
+}
+
+/// §3.2: every entry path passes §2.4, no links, total size within `limit`
+fn check_zip(bytes: &[u8], limit: u64) -> Result<(), String> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| format!("not a ZIP ({e})"))?;
+    let mut total = 0u64;
+    for i in 0..zip.len() {
+        let entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        let full = entry.name().map_err(|e| e.to_string())?.into_owned();
+        if entry.is_symlink() {
+            return Err(format!("link entry {full}"));
+        }
+        let name = full.trim_end_matches('/');
+        if name.is_empty() {
+            continue;
+        }
+        check_path(name, false)?;
+        total = total.saturating_add(entry.size());
+        if total > limit {
+            return Err("unpacks to more than allowed".into());
+        }
+    }
+    Ok(())
+}
+
+/// Unpacks a checked ZIP into `dest`
+fn extract_zip(bytes: &[u8], dest: &Path) -> Result<(), SyncError> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| invalid(e.to_string()))?;
+    std::fs::create_dir_all(dest).map_err(|e| io(e, dest))?;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| invalid(e.to_string()))?;
+        let name = entry.name().map_err(|e| invalid(e.to_string()))?.trim_end_matches('/').to_owned();
+        if name.is_empty() {
+            continue;
+        }
+        let out = dest.join(&name);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out).map_err(|e| io(e, &out))?;
+            continue;
+        }
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| io(e, parent))?;
+        }
+        let mut file = std::fs::File::create(&out).map_err(|e| io(e, &out))?;
+        std::io::copy(&mut entry, &mut file).map_err(|e| io(e, &out))?;
+    }
+    Ok(())
+}
+
+fn host_of(location: &Location) -> Option<String> {
+    match location {
+        Location::Remote(url) => url.host_str().map(str::to_ascii_lowercase),
+        Location::File(_) => None,
+    }
+}
+
+/// Download hosts in the manifest other than the manifest's own host and the hosts the player
+/// already allowed for this server (MANIFEST_V1 §2.8: ask before using a host for the first time).
+pub fn unknown_hosts(game_dir: &Path, manifest: &ClientManifest, manifest_location: &Location) -> Vec<String> {
+    let own = host_of(manifest_location);
+    let trusted = trusted_hosts(game_dir);
+    let mut out: Vec<String> = manifest
+        .files
+        .iter()
+        .flat_map(|f| std::iter::once(&f.reference.location).chain(&f.reference.mirrors))
+        .filter_map(host_of)
+        .filter(|h| Some(h) != own.as_ref() && !trusted.contains(h))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn trusted_hosts(game_dir: &Path) -> HashSet<String> {
+    std::fs::read(game_dir.join(DOT_DIR).join("trusted-hosts.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Remembers hosts the player allowed for this server
+pub fn trust_hosts(game_dir: &Path, hosts: &[String]) -> Result<(), SyncError> {
+    let mut all = trusted_hosts(game_dir);
+    all.extend(hosts.iter().map(|h| h.to_ascii_lowercase()));
+    let dot = game_dir.join(DOT_DIR);
+    std::fs::create_dir_all(&dot).map_err(|e| io(e, &dot))?;
+    let mut list: Vec<&String> = all.iter().collect();
+    list.sort();
+    let path = dot.join("trusted-hosts.json");
+    std::fs::write(&path, serde_json::to_vec_pretty(&list).expect("hosts serialize")).map_err(|e| io(e, &path))
+}
+
+/// Turns an optional group on or off for this server (applied at the next sync)
+pub fn set_group(game_dir: &Path, id: &str, on: bool) -> Result<(), SyncError> {
+    let dot = game_dir.join(DOT_DIR);
+    let path = dot.join("groups.json");
+    let mut saved: BTreeMap<String, bool> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    saved.insert(id.to_owned(), on);
+    std::fs::create_dir_all(&dot).map_err(|e| io(e, &dot))?;
+    std::fs::write(&path, serde_json::to_vec_pretty(&saved).expect("groups serialize")).map_err(|e| io(e, &path))
 }
 
 /// Optional groups the player turned on for a server (remembered per game folder)
@@ -530,7 +674,7 @@ mod tests {
         assert!(bad(&format!("{},{}", entry("mods/A.jar", b"a", ""), entry("mods/a.jar", b"b", ""))));
         assert!(bad(&format!("{},{}", entry("mods/a.jar", b"a", ""), entry("mods/a.jar/x", b"b", ""))));
         assert!(bad(&entry("mods/a.jar", b"a", r#","group":"nope""#)));
-        assert!(bad(&entry("mods/a.jar", b"a", r#","type":"archive""#)));
+        assert!(bad(&entry("mods/a.jar", b"a", r#","type":"folder""#)));
         assert!(bad(r#"{"path":"mods/a.jar","size":1,"hashes":{"sha1":"00"},"sources":[{"url":"x"}]}"#));
         assert!(bad(r#"{"path":"mods/a.jar","size":1,"hashes":{"sha256":"00"},"sources":[{"url":"http://x/a"}]}"#));
         assert!(!bad(&entry("mods/a.jar", b"a", "")));
@@ -597,6 +741,70 @@ mod tests {
         // nothing is deleted: moved files are kept under .dot/removed
         let kept: usize = walk(&game.join(".dot/removed"));
         assert!(kept >= 3);
+    }
+
+    #[test]
+    fn asks_about_new_hosts_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let game = tmp.path().join("game");
+        let base = Location::Remote(url::Url::parse("https://files.example.com/net/client.json").unwrap());
+        let sha = "a".repeat(64);
+        let m = parse_client_manifest(
+            &manifest_json(&[
+                format!(r#"{{"path":"mods/a.jar","size":1,"hashes":{{"sha256":"{sha}"}},"sources":[{{"url":"https://cdn.modrinth.com/a.jar"}},{{"url":"objects/a"}}]}}"#),
+                format!(r#"{{"path":"mods/b.jar","size":1,"hashes":{{"sha256":"{sha}"}},"sources":[{{"url":"https://CDN.modrinth.com/b.jar"}},{{"url":"https://github.com/x/b.jar"}}]}}"#),
+            ]
+            .join(",")),
+            &base,
+        )
+        .unwrap();
+        assert_eq!(unknown_hosts(&game, &m, &base), ["cdn.modrinth.com", "github.com"]);
+        trust_hosts(&game, &["cdn.modrinth.com".into()]).unwrap();
+        assert_eq!(unknown_hosts(&game, &m, &base), ["github.com"]);
+    }
+
+    fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut buf);
+            for (name, data) in files {
+                w.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+                std::io::Write::write_all(&mut w, data).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn unpacks_archives_and_keeps_them_exact() {
+        let tmp = tempfile::tempdir().unwrap();
+        let site = tmp.path().join("site");
+        std::fs::create_dir_all(site.join("objects")).unwrap();
+        let put = |bytes: &[u8]| {
+            std::fs::write(site.join("objects").join(hex::encode(Sha256::digest(bytes))), bytes).unwrap();
+        };
+        let v1 = zip_of(&[("a.json", b"1"), ("sub/b.json", b"2")]);
+        let v2 = zip_of(&[("a.json", b"1b")]);
+        put(&v1);
+        put(&v2);
+        let base = Location::File(site.join("client.json"));
+        let dirs = DataDirs::at(tmp.path().join("data"));
+        let game = tmp.path().join("game");
+        let m = |zip: &[u8]| parse_client_manifest(&manifest_json(&entry("config/pack", zip, r#","type":"archive""#)), &base).unwrap();
+        apply(&dirs, &game, &m(&v1), &HashSet::new(), &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        assert_eq!(std::fs::read(game.join("config/pack/sub/b.json")).unwrap(), b"2");
+        // unchanged: nothing to do
+        let r = apply(&dirs, &game, &m(&v1), &HashSet::new(), &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        assert_eq!((r.placed, r.kept), (0, 1));
+        // new ZIP: the folder becomes exactly the new contents, the old one is kept aside
+        apply(&dirs, &game, &m(&v2), &HashSet::new(), &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        assert_eq!(std::fs::read(game.join("config/pack/a.json")).unwrap(), b"1b");
+        assert!(!game.join("config/pack/sub").exists());
+        // zip slip and links are refused before anything changes
+        let evil = zip_of(&[("../escape.txt", b"x")]);
+        assert!(check_zip(&evil, MAX_UNPACKED_BYTES).is_err());
+        assert!(check_zip(&v1, 1).is_err());
     }
 
     fn walk(dir: &Path) -> usize {

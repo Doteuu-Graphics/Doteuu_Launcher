@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "id": "dot-local-java",
   "name": "도트 로컬 야생 (개발용)",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "createdAt": "2026-11-28T12:00:00+09:00",
   "minecraft": {
     "edition": "java",
@@ -74,6 +74,45 @@
         }
       ],
       "sync": "initial"
+    },
+    {
+      "path": "shaderpacks/ComplementaryReimagined_r5.10.zip",
+      "size": 567387,
+      "hashes": {
+        "sha512": "edced01fb330af215ac73b8d9d31011565089f971f87145b87f413f40ee2128b48970aed26f8e5e879899647ec847b3eefca64bfc013aabbcf25275a207f663d"
+      },
+      "sources": [
+        {
+          "url": "https://cdn.modrinth.com/data/HVnmMxH1/versions/RKfUB9VC/ComplementaryReimagined_r5.10.zip"
+        }
+      ],
+      "group": "shaders",
+      "meta": {
+        "name": "Complementary Reimagined",
+        "version": "r5.10"
+      }
+    },
+    {
+      "path": "config/dot",
+      "type": "archive",
+      "size": 343,
+      "unpackedSize": 4096,
+      "hashes": {
+        "sha256": "35f555cbedfcec29eebf50ea52369f59765d6ce5f3d2d4238e59c823fe558c89"
+      },
+      "sources": [
+        {
+          "url": "objects/35/35f555cbedfcec29eebf50ea52369f59765d6ce5f3d2d4238e59c823fe558c89"
+        }
+      ]
+    }
+  ],
+  "optionalGroups": [
+    {
+      "id": "shaders",
+      "name": "쉐이더",
+      "description": "사양이 높은 PC에서만 켜세요.",
+      "default": false
     }
   ]
 }

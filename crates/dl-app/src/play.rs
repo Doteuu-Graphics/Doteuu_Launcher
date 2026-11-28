@@ -19,8 +19,6 @@ use crate::{app::{AppState, background}, boot};
 
 /// Largest client manifest the launcher reads
 const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
-/// Game memory until there is a setting for it
-const GAME_MEMORY_MB: u32 = 4096;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayState {
@@ -35,6 +33,8 @@ pub enum PlayState {
     Started,
     /// Not an error: Mojang has not approved the app yet, files are ready
     Waiting(String),
+    /// The server's files come from hosts the player has not allowed yet (MANIFEST_V1 §2.8)
+    ConfirmHosts(Vec<String>),
     Failed(String),
 }
 
@@ -48,6 +48,7 @@ enum PlayError {
     NoAccount,
     Manifest(String),
     Sync(SyncError),
+    ConfirmHosts(Vec<String>),
     Game(GameError),
     Account(AccountError),
     Spawn(String),
@@ -56,6 +57,7 @@ enum PlayError {
 fn text(e: &PlayError) -> PlayState {
     let failed = |s: &str| PlayState::Failed(s.to_owned());
     match e {
+        PlayError::ConfirmHosts(hosts) => PlayState::ConfirmHosts(hosts.clone()),
         PlayError::NoAccount => PlayState::Waiting(
             "게임 파일은 모두 준비됐어요. 계정 화면에서 Microsoft 계정으로 로그인하면 실행할 수 있어요.".into(),
         ),
@@ -86,6 +88,10 @@ fn text(e: &PlayError) -> PlayState {
 /// Starts preparing and launching. Progress and the result land in `state.play`.
 pub fn start(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
     let mut play = state.play;
+    let (memory_mb, hide) = {
+        let s = state.settings.read();
+        (s.game_memory_mb.clamp(1024, 32_768), s.hide_while_playing)
+    };
     // Files can be prepared before signing in; the account is checked right before launching
     let account = state.accounts.read().active_account().cloned();
     let Some(channel) = server.channels.get(server.default_channel).cloned() else {
@@ -108,6 +114,11 @@ pub fn start(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
                 .map_err(|e| PlayError::Manifest(e.to_string()))?;
             let manifest = sync::parse_client_manifest(&bytes, &channel.manifest.location).map_err(PlayError::Sync)?;
             let gdirs = GameDirs::new(dirs);
+            // ask before downloading from hosts this server has not used before
+            let hosts = sync::unknown_hosts(&gdirs.instance(&server.id), &manifest, &channel.manifest.location);
+            if !hosts.is_empty() {
+                return Err(PlayError::ConfirmHosts(hosts));
+            }
             let progress = |done: u64, total: u64| {
                 let _ = tx.unbounded_send(if total == 0 { PlayState::Checking } else { PlayState::Downloading { done, total } });
             };
@@ -139,7 +150,7 @@ pub fn start(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
                 access_token: &session.access_token,
                 xuid: session.xuid.as_deref(),
                 client_id,
-                memory_mb: GAME_MEMORY_MB,
+                memory_mb,
                 join: Some(&join),
             });
             std::process::Command::new(program)
@@ -151,6 +162,11 @@ pub fn start(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
         },
         move |result| {
             cancel.store(false, Ordering::Relaxed);
+            if result.is_ok() && hide {
+                // "게임 중 런처 숨기기": get out of the way while the game runs
+                let platform = Platform::get();
+                platform.with_window(Platform::window_id(), |w| w.set_minimized(true));
+            }
             play.set(match result {
                 Ok(()) => PlayState::Started,
                 Err(e) => text(&e),

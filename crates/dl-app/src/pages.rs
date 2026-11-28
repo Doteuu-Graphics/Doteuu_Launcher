@@ -350,6 +350,18 @@ impl Component for SettingsPage {
                 .child(section_title(p, "게임"))
                 .child(setting_row(
                     p,
+                    "게임 메모리",
+                    "Java 게임이 쓸 최대 메모리예요. 모드가 많은 서버는 늘리고, PC 메모리의 절반을 넘기지 마세요.",
+                    SegmentedButton::new().children(dl_core::settings::GAME_MEMORY_CHOICES.into_iter().map(move |mb| {
+                        ButtonSegment::new()
+                            .selected(current.game_memory_mb == mb)
+                            .on_press(move |_| update_settings(settings, problem, |s| s.game_memory_mb = mb))
+                            .child(format!("{}GB", mb / 1024))
+                            .into_element()
+                    })),
+                ))
+                .child(setting_row(
+                    p,
                     "게임 중 런처 숨기기",
                     "게임이 실행되면 런처 창을 숨겨 자원을 아껴요.",
                     toggle(current.hide_while_playing, |s, v| s.hide_while_playing = v),

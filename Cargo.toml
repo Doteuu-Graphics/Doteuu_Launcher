@@ -38,6 +38,8 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "sync-s
 getrandom = "0.3"
 # Game files from Mojang are pinned by SHA-1 (version JSON, libraries, assets, Java runtime) — L2.
 sha1 = "0.10"
+# `archive` entries of client manifests (MANIFEST_V1 §3.2): config folders, packs — L3
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [profile.release]
 lto = "fat"

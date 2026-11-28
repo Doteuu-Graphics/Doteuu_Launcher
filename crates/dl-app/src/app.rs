@@ -116,6 +116,8 @@ pub struct AppState {
     /// Play button progress (L2)
     pub play: State<crate::play::PlayState>,
     pub play_cancel: State<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Optional groups of each server's client manifest: (group, on)
+    pub options: State<HashMap<String, Vec<(dl_core::sync::OptionalGroup, bool)>>>,
 }
 
 impl AppState {
@@ -138,6 +140,33 @@ impl AppState {
         update_settings(self.settings, self.problem, move |s| s.last_server = Some(id));
         self.refresh_live(server);
         self.load_notices(server);
+        self.load_options(server);
+    }
+
+    /// Reads the server's client manifest (verified, cached) for its optional groups
+    pub fn load_options(mut self, server: &Server) {
+        let Some(channel) = server.channels.get(server.default_channel).cloned() else { return };
+        if server.edition != dl_core::distribution::Edition::Java {
+            return;
+        }
+        let id = server.id.clone();
+        background(
+            move || {
+                let bytes = dl_core::assets::fetch_verified(&boot().dirs, &channel.manifest, 8 * 1024 * 1024).ok()?;
+                let manifest = dl_core::sync::parse_client_manifest(&bytes, &channel.manifest.location).ok()?;
+                let game_dir = dl_core::game::GameDirs::new(&boot().dirs).instance(&id);
+                let on = dl_core::sync::enabled_groups(&game_dir, &manifest);
+                Some((id, manifest.optional_groups.into_iter().map(|g| {
+                    let enabled = on.contains(&g.id);
+                    (g, enabled)
+                }).collect::<Vec<_>>()))
+            },
+            move |result| {
+                if let Some((id, groups)) = result {
+                    self.options.write().insert(id, groups);
+                }
+            },
+        );
     }
 
     pub fn refresh_live(mut self, server: &Server) {
@@ -230,6 +259,7 @@ pub fn reload_servers(mut state: AppState) {
             if let Some(server) = state.chosen() {
                 state.refresh_live(&server);
                 state.load_notices(&server);
+                state.load_options(&server);
             }
             // Banners are decoration: failures only mean the gradient stays.
             background(
@@ -286,6 +316,7 @@ pub fn app() -> impl IntoElement {
         accounts: use_state(|| dl_core::accounts::os_store(&boot().dirs).load()),
         play: use_state(|| crate::play::PlayState::Idle),
         play_cancel: use_state(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))),
+        options: use_state(HashMap::new),
     };
     use_hook(move || reload_servers(state));
 
