@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod home;
+mod notice_view;
 mod pages;
 mod palette;
 mod widgets;
@@ -44,7 +46,7 @@ fn main() {
         problem = Some(e.to_string());
         Settings::default()
     });
-    let first_background = match initial.theme {
+    let _first_background = match initial.theme {
         ThemePreference::Light => palette::Palette::light().bg,
         _ => palette::Palette::dark().bg,
     };
@@ -61,12 +63,17 @@ fn main() {
         // Banners are the only big textures; 64 MiB of GPU cache is plenty (default 256 MiB).
         LaunchConfig::new()
             .with_gpu_resource_cache_limit(GpuResourceCacheLimit::from_mb(64))
+            // No OS frame: our own title bar draws the window buttons; the plugin adds
+            // resize edges (Windows, Linux) and rounds the corners.
+            .with_plugin(freya::borderless::BorderlessPlugin::new().with_corner_radius(12.))
             .with_window(
                 WindowConfig::new(app::app)
                     .with_title("Dot Launcher")
                     .with_size(1100., 700.)
                     .with_min_size(900., 580.)
-                    .with_background(first_background),
+                    .with_decorations(false)
+                    .with_transparency(true)
+                    .with_background(Color::TRANSPARENT),
             ),
     )
 }

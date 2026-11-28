@@ -15,3 +15,4 @@ dl-core.workspace = true
 freya.workspace = true
 futures-channel.workspace = true
 bytes.workspace = true
+webbrowser.workspace = true

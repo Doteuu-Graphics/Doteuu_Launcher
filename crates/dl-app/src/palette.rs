@@ -22,6 +22,8 @@ pub struct Palette {
     /// Translucent fill for controls drawn over images (top bar, chips).
     pub glass: Color,
     pub glass_strong: Color,
+    /// Server-online dot.
+    pub online: Color,
 }
 
 impl Palette {
@@ -43,6 +45,7 @@ impl Palette {
             danger: Color::from_rgb(240, 128, 112),
             glass: Color::from_rgb(255, 255, 255).with_a(20),
             glass_strong: Color::from_rgb(255, 255, 255).with_a(38),
+            online: Color::from_rgb(120, 220, 120),
         }
     }
 
@@ -64,6 +67,7 @@ impl Palette {
             danger: Color::from_rgb(180, 58, 40),
             glass: Color::from_rgb(0, 0, 0).with_a(14),
             glass_strong: Color::from_rgb(0, 0, 0).with_a(28),
+            online: Color::from_rgb(40, 150, 60),
         }
     }
 

@@ -6,8 +6,10 @@
 
 pub mod assets;
 pub mod distribution;
+pub mod notices;
 pub mod paths;
 pub mod settings;
+pub mod status;
 
 pub use paths::DataDirs;
 pub use settings::{CloseBehavior, Settings, SettingsStore, ThemePreference};

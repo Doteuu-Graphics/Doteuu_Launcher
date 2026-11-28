@@ -1,0 +1,33 @@
+{
+  "format": "dot.notices",
+  "schemaVersion": 1,
+  "items": [
+    {
+      "id": "2026-11-28-update",
+      "title": "1.4.0 업데이트 안내",
+      "publishedAt": "2026-11-28T12:00:00+09:00",
+      "summary": "새 모드 3개와 쉐이더 선택 설치",
+      "body": "2026-11-28-update.md"
+    },
+    {
+      "id": "2026-11-20-event",
+      "title": "주말 건축 대회",
+      "publishedAt": "2026-11-20",
+      "summary": "우승 팀에게 칭호를 드려요",
+      "body": "2026-11-20-event.html"
+    },
+    {
+      "id": "2026-11-10-maint",
+      "title": "정기 점검 시간 변경",
+      "publishedAt": "2026-11-10",
+      "summary": "오전 4시 → 오전 5시",
+      "body": "rules.md"
+    },
+    {
+      "id": "rules",
+      "title": "서버 규칙",
+      "body": "rules.md",
+      "pinned": true
+    }
+  ]
+}

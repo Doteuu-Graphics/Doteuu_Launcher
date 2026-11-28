@@ -1,16 +1,18 @@
-//! Window root: theme, the top bar, the administrator's
-//! server list with its banner images, and the current page.
+//! Window root: borderless window with its own title bar, the chosen server's banner
+//! behind every page, the server list, server status, notices and the current page.
 
 use std::collections::HashMap;
 
 use bytes::Bytes;
 use dl_core::{
     Settings, ThemePreference, assets,
-    distribution::{self, Loaded, Source},
+    distribution::{self, Loaded, Location, Server, Source},
+    notices::{self, Doc, Notice},
+    status::{self, Status},
 };
 use freya::prelude::*;
 
-use crate::{boot, pages, palette::Palette};
+use crate::{boot, home, notice_view, pages, palette::Palette};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -34,12 +36,23 @@ impl Page {
 /// Height of the top bar; pages leave this much room at the top.
 pub const TOP_BAR: f32 = 64.;
 
+/// Runs blocking work (network, disk) on a thread and hands the result back to the UI.
+pub fn background<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(T) + 'static) {
+    let (tx, rx) = futures_channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    spawn(async move {
+        if let Ok(value) = rx.await {
+            done(value);
+        }
+    });
+}
+
 /// State of the server list (decision D-L5: it only comes from the administrator).
 #[derive(Debug, Clone)]
 pub enum ServerList {
-    /// No distribution location was set for this launcher.
     NotConfigured,
-    /// The location set by the administrator is not usable.
     BadSource(String),
     Loading,
     Failed(String),
@@ -61,52 +74,174 @@ impl PartialEq for ServerList {
     }
 }
 
-/// Banner images by server id, verified against the distribution's hashes.
-pub type Banners = HashMap<String, Bytes>;
+/// Live state of one server (only queried when the player looks at it — no idle polling).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Live {
+    Checking,
+    Online(Status),
+    Offline(String),
+}
 
-/// Loads the server list on a background thread, then its banner images.
-pub fn reload_servers(mut list: State<ServerList>, mut banners: State<Banners>) {
+#[derive(Debug, Clone, PartialEq)]
+pub enum Notices {
+    None,
+    Loading,
+    Ready { items: Vec<Notice>, stale: bool },
+    Failed(String),
+}
+
+/// The notice open over the banner, with its document once loaded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenNotice {
+    pub notice: Notice,
+    pub doc: Option<Result<Doc, String>>,
+}
+
+/// Everything the pages share. `State` handles are cheap copies.
+#[derive(Clone, Copy, PartialEq)]
+pub struct AppState {
+    pub settings: State<Settings>,
+    pub problem: State<Option<String>>,
+    pub page: State<Page>,
+    pub servers: State<ServerList>,
+    pub banners: State<HashMap<String, Bytes>>,
+    pub live: State<HashMap<String, Live>>,
+    pub notices: State<Notices>,
+    pub open_notice: State<Option<OpenNotice>>,
+    /// Images inside notices and YouTube thumbnails, by address.
+    pub notice_images: State<HashMap<String, Bytes>>,
+    pub picker_open: State<bool>,
+}
+
+impl AppState {
+    /// The server the player picked (or the first one).
+    pub fn chosen(&self) -> Option<Server> {
+        let list = self.servers.read();
+        let ServerList::Ready(loaded) = &*list else { return None };
+        let servers = &loaded.distribution.servers;
+        let want = self.settings.read().last_server.clone();
+        want.and_then(|id| servers.iter().find(|s| s.id == id).cloned())
+            .or_else(|| servers.first().cloned())
+    }
+
+    pub fn reload(self) {
+        reload_servers(self);
+    }
+
+    pub fn select(self, server: &Server) {
+        let id = server.id.clone();
+        update_settings(self.settings, self.problem, move |s| s.last_server = Some(id));
+        self.refresh_live(server);
+        self.load_notices(server);
+    }
+
+    pub fn refresh_live(mut self, server: &Server) {
+        let (id, edition, host, port) = (server.id.clone(), server.edition, server.host.clone(), server.port);
+        self.live.write().insert(id.clone(), Live::Checking);
+        background(
+            move || status::query(edition, &host, port),
+            move |result| {
+                let live = match result {
+                    Ok(status) => Live::Online(status),
+                    Err(e) => Live::Offline(e.to_string()),
+                };
+                self.live.write().insert(id, live);
+            },
+        );
+    }
+
+    pub fn load_notices(mut self, server: &Server) {
+        self.open_notice.set(None);
+        let Some(source) = server.notices.clone() else {
+            return self.notices.set(Notices::None);
+        };
+        self.notices.set(Notices::Loading);
+        background(
+            move || notices::load_index(&boot().dirs, &source),
+            move |result| {
+                self.notices.set(match result {
+                    Ok((items, stale)) => Notices::Ready { items, stale },
+                    Err(e) => Notices::Failed(e.to_string()),
+                })
+            },
+        );
+    }
+
+    pub fn open(mut self, notice: Notice) {
+        self.open_notice.set(Some(OpenNotice {
+            notice: notice.clone(),
+            doc: None,
+        }));
+        background(
+            move || notices::load_body(&notice).map_err(|e| e.to_string()),
+            move |doc| {
+                let images = doc.as_ref().map(notice_view::image_sources).unwrap_or_default();
+                if let Some(open) = &mut *self.open_notice.write() {
+                    open.doc = Some(doc);
+                }
+                let missing: Vec<(String, Location)> = images
+                    .into_iter()
+                    .filter(|(key, _)| !self.notice_images.peek().contains_key(key))
+                    .collect();
+                if missing.is_empty() {
+                    return;
+                }
+                background(
+                    move || {
+                        missing
+                            .into_iter()
+                            .filter_map(|(key, loc)| notices::load_image(&loc).ok().map(|b| (key, Bytes::from(b))))
+                            .collect::<Vec<_>>()
+                    },
+                    move |fetched| self.notice_images.write().extend(fetched),
+                );
+            },
+        );
+    }
+}
+
+/// Loads the server list, then banners, the chosen server's status and its notices.
+pub fn reload_servers(mut state: AppState) {
     let source: Source = match &boot().source {
         Ok(Some(source)) => source.clone(),
-        Ok(None) => return list.set(ServerList::NotConfigured),
-        Err(e) => return list.set(ServerList::BadSource(e.to_string())),
+        Ok(None) => return state.servers.set(ServerList::NotConfigured),
+        Err(e) => return state.servers.set(ServerList::BadSource(e.to_string())),
     };
-    list.set(ServerList::Loading);
-    let (tx, rx) = futures_channel::oneshot::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(distribution::load(&boot().dirs, &source));
-    });
-    spawn(async move {
-        let loaded = match rx.await {
-            Ok(Ok(loaded)) => loaded,
-            Ok(Err(e)) => return list.set(ServerList::Failed(e.to_string())),
-            Err(_) => return list.set(ServerList::Failed("loading stopped unexpectedly".into())),
-        };
-        let wanted: Vec<_> = loaded
-            .distribution
-            .servers
-            .iter()
-            .filter_map(|s| s.banner.clone().map(|b| (s.id.clone(), b)))
-            .collect();
-        list.set(ServerList::Ready(Box::new(loaded)));
-
-        // Banners are decoration: failures only mean the gradient stays.
-        let (tx, rx) = futures_channel::oneshot::channel();
-        std::thread::spawn(move || {
-            let fetched: Banners = wanted
-                .into_iter()
-                .filter_map(|(id, reference)| {
-                    assets::fetch_verified(&boot().dirs, &reference, assets::MAX_IMAGE_BYTES)
-                        .ok()
-                        .map(|bytes| (id, Bytes::from(bytes)))
-                })
+    state.servers.set(ServerList::Loading);
+    background(
+        move || distribution::load(&boot().dirs, &source),
+        move |result| {
+            let loaded = match result {
+                Ok(loaded) => loaded,
+                Err(e) => return state.servers.set(ServerList::Failed(e.to_string())),
+            };
+            let wanted: Vec<_> = loaded
+                .distribution
+                .servers
+                .iter()
+                .filter_map(|s| s.banner.clone().map(|b| (s.id.clone(), b)))
                 .collect();
-            let _ = tx.send(fetched);
-        });
-        if let Ok(fetched) = rx.await {
-            banners.set(fetched);
-        }
-    });
+            state.servers.set(ServerList::Ready(Box::new(loaded)));
+            if let Some(server) = state.chosen() {
+                state.refresh_live(&server);
+                state.load_notices(&server);
+            }
+            // Banners are decoration: failures only mean the gradient stays.
+            background(
+                move || {
+                    wanted
+                        .into_iter()
+                        .filter_map(|(id, reference)| {
+                            assets::fetch_verified(&boot().dirs, &reference, assets::MAX_IMAGE_BYTES)
+                                .ok()
+                                .map(|bytes| (id, Bytes::from(bytes)))
+                        })
+                        .collect::<HashMap<_, _>>()
+                },
+                move |fetched| state.banners.set(fetched),
+            );
+        },
+    );
 }
 
 /// Saves the settings and updates the UI. A failed save is shown in Settings.
@@ -124,32 +259,47 @@ pub fn update_settings(
     settings.set(next);
 }
 
+/// Opens an https link in the player's browser (only ever on a click).
+pub fn open_link(url: &str) {
+    if url.starts_with("https://") {
+        let _ = webbrowser::open(url);
+    }
+}
+
 pub fn app() -> impl IntoElement {
-    let settings = use_state(|| boot().initial.clone());
-    let problem = use_state(|| boot().problem.clone());
-    let page = use_state(|| Page::Home);
-    let servers = use_state(|| ServerList::Loading);
-    let banners = use_state(Banners::new);
-    use_hook(move || reload_servers(servers, banners));
+    let state = AppState {
+        settings: use_state(|| boot().initial.clone()),
+        problem: use_state(|| boot().problem.clone()),
+        page: use_state(|| Page::Home),
+        servers: use_state(|| ServerList::Loading),
+        banners: use_state(HashMap::new),
+        live: use_state(HashMap::new),
+        notices: use_state(|| Notices::None),
+        open_notice: use_state(|| None),
+        notice_images: use_state(HashMap::new),
+        picker_open: use_state(|| false),
+    };
+    use_hook(move || reload_servers(state));
 
     let window = Platform::get().current_window();
     let os_dark = *window.preferred_theme.read() == PreferredTheme::Dark;
-    let dark = match settings.read().theme {
+    let dark = match state.settings.read().theme {
         ThemePreference::System => os_dark,
         ThemePreference::Light => false,
         ThemePreference::Dark => true,
     };
     let p = if dark { Palette::dark() } else { Palette::light() };
-
     let mut theme = use_init_theme(move || p.component_theme());
     use_side_effect_with_deps(&dark, move |dark| {
         let p = if *dark { Palette::dark() } else { Palette::light() };
         theme.set(p.component_theme());
     });
 
-    let current = *page.read();
-    let reduce_motion = settings.read().reduce_motion;
-    let brand = match &*servers.read() {
+    let page = *state.page.read();
+    let reduce_motion = state.settings.read().reduce_motion;
+    let chosen = state.chosen();
+    let banner = chosen.as_ref().and_then(|s| state.banners.read().get(&s.id).cloned());
+    let brand = match &*state.servers.read() {
         ServerList::Ready(loaded) => loaded
             .distribution
             .branding
@@ -165,20 +315,37 @@ pub fn app() -> impl IntoElement {
         .background(p.bg)
         .color(p.text)
         .font_size(14.)
-        .child(match current {
-            Page::Home => pages::Home {
-                p,
-                reduce_motion,
-                servers,
-                banners,
-                settings,
-                problem,
-            }
-            .into_element(),
-            Page::Settings => pages::SettingsPage { p, settings, problem }.into_element(),
-            Page::Account => pages::Account { p, reduce_motion }.into_element(),
+        // the chosen server's banner shows through on every page
+        .child(home::backdrop(
+            p,
+            chosen.as_ref().map(|s| s.id.as_str()).unwrap_or("none"),
+            banner,
+            (1920., 1080.),
+        ))
+        .child(home::scrim(p, page == Page::Home))
+        .child(
+            rect()
+                .position(Position::new_absolute().top(0.).left(0.))
+                .width(Size::fill())
+                .height(Size::fill())
+                .layer(3)
+                .child(match page {
+                    Page::Home => home::Home {
+                        p,
+                        reduce_motion,
+                        state,
+                    }
+                    .into_element(),
+                    Page::Settings => pages::SettingsPage { p, state }.into_element(),
+                    Page::Account => pages::Account { p, reduce_motion }.into_element(),
+                }),
+        )
+        .child(TopBar {
+            p,
+            page: state.page,
+            brand,
         })
-        .child(TopBar { p, page, brand })
+        .children((*state.picker_open.read()).then(|| home::ServerPicker { p, state }.into_element()))
 }
 
 #[derive(PartialEq)]
@@ -200,7 +367,8 @@ impl Component for TopBar {
             .horizontal()
             .content(Content::Flex)
             .cross_align(Alignment::Center)
-            .padding(Gaps::new_symmetric(0., 28.))
+            .padding(Gaps::new(0., 8., 0., 28.))
+            .window_drag()
             .child(
                 rect()
                     .width(Size::flex(1.))
@@ -246,9 +414,33 @@ impl Component for TopBar {
                     .width(Size::flex(1.))
                     .horizontal()
                     .main_align(Alignment::End)
-                    .child(AccountChip { p, page }),
+                    .cross_align(Alignment::Center)
+                    .spacing(6.)
+                    .child(AccountChip { p, page })
+                    .child(rect().width(Size::px(10.)))
+                    .child(window_button(TitlebarAction::Minimize, |w| w.set_minimized(true)))
+                    .child(window_button(TitlebarAction::Maximize, |w| {
+                        w.set_maximized(!w.is_maximized())
+                    }))
+                    .child(window_button(TitlebarAction::Close, |_| {})),
             )
     }
+}
+
+fn window_button(action: TitlebarAction, apply: fn(&mut freya::winit::window::Window)) -> impl IntoElement {
+    let close = matches!(action, TitlebarAction::Close);
+    rect()
+        .height(Size::px(36.))
+        .corner_radius(8.)
+        .overflow(Overflow::Clip)
+        .child(TitlebarButton::new(action).on_press(move |_| {
+            let platform = Platform::get();
+            if close {
+                platform.close_window(Platform::window_id());
+            } else {
+                platform.with_window(Platform::window_id(), apply);
+            }
+        }))
 }
 
 #[derive(PartialEq)]

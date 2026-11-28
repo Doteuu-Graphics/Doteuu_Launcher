@@ -5,6 +5,66 @@
   "name": "도트 개발용 배포",
   "servers": [
     {
+      "id": "dot-local-java",
+      "name": "도트 로컬 야생",
+      "description": "개발용: dev/fake_status.py가 응답하는 Java 서버",
+      "edition": "java",
+      "address": {
+        "host": "127.0.0.1",
+        "port": 25599
+      },
+      "banner": {
+        "url": "objects/ab/abc7d686f81e6c9c29debba1d960e86f23d746c70ff288933469b12e045820d0",
+        "size": 68057,
+        "hashes": {
+          "sha256": "abc7d686f81e6c9c29debba1d960e86f23d746c70ff288933469b12e045820d0"
+        }
+      },
+      "channels": [
+        {
+          "id": "stable",
+          "name": "안정",
+          "manifest": {
+            "url": "survival/stable/client-manifest.json",
+            "size": 1024,
+            "hashes": {
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "dot-local-bedrock",
+      "name": "도트 로컬 마을",
+      "description": "개발용: dev/fake_status.py가 응답하는 Bedrock 서버",
+      "edition": "bedrock",
+      "address": {
+        "host": "127.0.0.1",
+        "port": 19199
+      },
+      "banner": {
+        "url": "objects/16/169be7c1c0219db84f81c5872a6305f5c8f9e0a13f01d96119e8ef2b982b9567",
+        "size": 66311,
+        "hashes": {
+          "sha256": "169be7c1c0219db84f81c5872a6305f5c8f9e0a13f01d96119e8ef2b982b9567"
+        }
+      },
+      "channels": [
+        {
+          "id": "stable",
+          "name": "안정",
+          "manifest": {
+            "url": "village/stable/client-manifest.json",
+            "size": 1024,
+            "hashes": {
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        }
+      ]
+    },
+    {
       "id": "dot-survival",
       "name": "도트 야생",
       "description": "Fabric 1.21.1 야생 서버 · 쉐이더 선택 설치",
@@ -129,5 +189,8 @@
   "branding": {
     "name": "도트 개발 서버",
     "accentColor": "#4B7A35"
+  },
+  "notices": {
+    "url": "notices/notices.json"
   }
 }

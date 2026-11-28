@@ -193,6 +193,9 @@ pub struct Server {
     pub icon: Option<Reference>,
     /// Background image for the home screen and the server card.
     pub banner: Option<Reference>,
+    /// Where this server's notices index lives (`notices.json`, MANIFEST_V1 §8). Falls back
+    /// to the distribution-wide one. Not hash-pinned: notices change without a new release.
+    pub notices: Option<Location>,
     pub channels: Vec<Channel>,
     /// Index into `channels`.
     pub default_channel: usize,
@@ -248,7 +251,22 @@ struct RawDistribution {
     id: Option<String>,
     name: Option<String>,
     branding: Option<RawBranding>,
+    notices: Option<RawNotices>,
     servers: Option<Vec<RawServer>>,
+}
+
+#[derive(Deserialize)]
+struct RawNotices {
+    url: Option<String>,
+}
+
+fn notices_location(base: &Location, raw: Option<RawNotices>, what: &str) -> Result<Option<Location>, DocumentError> {
+    match raw.and_then(|n| n.url) {
+        None => Ok(None),
+        Some(url) => resolve_reference_url(base, &url)
+            .map(Some)
+            .map_err(|e| invalid(format!("{what}: {e}"))),
+    }
 }
 
 #[derive(Deserialize)]
@@ -270,6 +288,7 @@ struct RawServer {
     address: Option<RawAddress>,
     icon: Option<RawReference>,
     banner: Option<RawReference>,
+    notices: Option<RawNotices>,
     #[serde(default)]
     channels: Vec<RawChannel>,
     default_channel: Option<String>,
@@ -415,6 +434,7 @@ pub fn parse(bytes: &[u8], base: &Location) -> Result<Distribution, DocumentErro
         .filter(|id| valid_id(id))
         .ok_or_else(|| invalid("id is missing or not a valid id"))?;
     let raw_servers = raw.servers.ok_or_else(|| invalid("servers is missing"))?;
+    let shared_notices = notices_location(base, raw.notices, "notices")?;
 
     let mut servers: Vec<Server> = Vec::new();
     let mut skipped = Vec::new();
@@ -489,6 +509,7 @@ pub fn parse(bytes: &[u8], base: &Location) -> Result<Distribution, DocumentErro
             .banner
             .map(|r| reference(base, r, &format!("{sid}/banner")))
             .transpose()?;
+        let notices = notices_location(base, s.notices, &format!("{sid}/notices"))?.or_else(|| shared_notices.clone());
         servers.push(Server {
             id: sid,
             name,
@@ -498,6 +519,7 @@ pub fn parse(bytes: &[u8], base: &Location) -> Result<Distribution, DocumentErro
             port,
             icon,
             banner,
+            notices,
             channels,
             default_channel,
         });
