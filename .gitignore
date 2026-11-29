@@ -4,6 +4,8 @@
 .env
 .env.*
 !.env.example
+# Per-installation launcher settings (which distribution to follow) are never committed
+launcher.json
 
 # Secrets and private data (public repository: never commit these)
 *.pem

@@ -1,12 +1,13 @@
 //! Build-time settings for official builds (guide docs/guides/MICROSOFT_LOGIN_SETUP.md §5.4).
 //!
-//! `DL_MS_CLIENT_ID` comes from the environment (CI secrets) or, for local builds, from the
+//! `DL_MS_CLIENT_ID` and `DL_DISTRIBUTION_URL` (the server list an official build follows when
+//! no `launcher.json` sits beside it) come from the environment (CI secrets) or, for local builds, from the
 //! repository's `.env` file, which is never committed. Without it the launcher builds fine and
 //! the account screen says sign-in is not configured.
 
 use std::path::Path;
 
-const KEYS: [&str; 1] = ["DL_MS_CLIENT_ID"];
+const KEYS: [&str; 2] = ["DL_MS_CLIENT_ID", "DL_DISTRIBUTION_URL"];
 
 fn main() {
     let env_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.env");
