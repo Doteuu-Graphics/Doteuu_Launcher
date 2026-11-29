@@ -236,9 +236,15 @@ impl AppState {
 
 /// Loads the server list, then banners, the chosen server's status and its notices.
 pub fn reload_servers(mut state: AppState) {
+    let typed = state.settings.peek().distribution.clone();
     let source: Source = match &boot().source {
         Ok(Some(source)) => source.clone(),
-        Ok(None) => return state.servers.set(ServerList::NotConfigured),
+        // nothing fixed by the administrator: the address the player typed (D-L13)
+        Ok(None) => match typed.as_deref().map(dl_core::distribution::player_source) {
+            Some(Ok(source)) => source,
+            Some(Err(e)) => return state.servers.set(ServerList::BadSource(e.to_string())),
+            None => return state.servers.set(ServerList::NotConfigured),
+        },
         Err(e) => return state.servers.set(ServerList::BadSource(e.to_string())),
     };
     state.servers.set(ServerList::Loading);
@@ -327,11 +333,22 @@ pub fn app() -> impl IntoElement {
         ThemePreference::Light => false,
         ThemePreference::Dark => true,
     };
-    let p = if dark { Palette::dark() } else { Palette::light() };
+    // the server list may set its own accent colour (MANIFEST_V1 §7.4), without rebuilding
+    let accent = match &*state.servers.read() {
+        ServerList::Ready(loaded) => loaded.distribution.branding.accent.filter(|c| Palette::accent_readable(dark, *c)),
+        _ => None,
+    };
+    let palette_for = move |dark: bool, accent: Option<(u8, u8, u8)>| {
+        let p = crate::palette::themed(dark);
+        match accent {
+            Some(c) => p.with_accent(c),
+            None => p,
+        }
+    };
+    let p = palette_for(dark, accent);
     let mut theme = use_init_theme(move || p.component_theme());
-    use_side_effect_with_deps(&dark, move |dark| {
-        let p = if *dark { Palette::dark() } else { Palette::light() };
-        theme.set(p.component_theme());
+    use_side_effect_with_deps(&(dark, accent), move |(dark, accent)| {
+        theme.set(palette_for(*dark, *accent).component_theme());
     });
 
     let page = *state.page.read();
@@ -422,7 +439,7 @@ impl Component for TopBar {
                             .cross_align(Alignment::End)
                             .child(
                                 label()
-                                    .text("dot")
+                                    .text(dl_core::brand::LOGO_TEXT)
                                     .font_size(24.)
                                     .font_weight(FontWeight::BOLD)
                                     .color(p.text),

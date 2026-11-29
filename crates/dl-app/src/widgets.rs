@@ -147,3 +147,58 @@ impl Component for PrimaryButton {
             )
     }
 }
+
+/// One line for the server list address (D-L13): the official launcher works with any server
+/// without rebuilding. Shown only when the administrator fixed no address.
+#[derive(PartialEq)]
+pub struct DistributionField {
+    pub p: Palette,
+    pub state: crate::app::AppState,
+}
+
+impl Component for DistributionField {
+    fn render(&self) -> impl IntoElement {
+        let p = self.p;
+        let state = self.state;
+        let saved = state.settings.read().distribution.clone().unwrap_or_default();
+        let value = use_state(move || saved);
+        let mut error = use_state(|| None::<&'static str>);
+        let mut apply = move |text: String| {
+            let text = text.trim().to_owned();
+            let next = if text.is_empty() {
+                None
+            } else if dl_core::distribution::player_source(&text).is_ok() {
+                Some(text)
+            } else {
+                error.set(Some("https://로 시작하는 주소를 넣어 주세요."));
+                return;
+            };
+            error.set(None);
+            crate::app::update_settings(state.settings, state.problem, |s| s.distribution = next);
+            crate::app::reload_servers(state);
+        };
+        card(p)
+            .spacing(8.)
+            .child(label().text("서버 목록 주소").font_weight(FontWeight::SEMI_BOLD).color(p.text))
+            .child(
+                label()
+                    .text("서버 관리자에게 받은 distribution.json 주소를 넣으면 그 서버들이 홈에 보여요.")
+                    .font_size(12.5)
+                    .color(p.muted),
+            )
+            .child(
+                rect()
+                    .horizontal()
+                    .cross_align(Alignment::Center)
+                    .spacing(10.)
+                    .child(
+                        Input::new(value)
+                            .placeholder("https://example.github.io/dot-dist/distribution.json")
+                            .width(Size::flex(1.))
+                            .on_submit(move |text: String| apply(text)),
+                    )
+                    .child(PrimaryButton { p, text: "불러오기", enabled: true, on_press: EventHandler::new(move |_| apply(value.read().clone())) }),
+            )
+            .children((*error.read()).map(|m| label().text(m).font_size(12.5).color(p.danger)))
+    }
+}

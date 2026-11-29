@@ -118,11 +118,17 @@ impl Component for Home {
         let ServerList::Ready(loaded) = list.clone() else {
             let (title, body, show_retry) = match list {
                 ServerList::Loading => ("서버 목록을 불러오는 중이에요…".to_owned(), None, false),
-                ServerList::NotConfigured => (
-                    "이 런처에는 아직 서버가 설정되지 않았어요.".to_owned(),
-                    Some("서버 관리자가 준비한 런처로 실행해 주세요. (관리자: 실행 파일 옆 launcher.json에 { \"distribution\": \"https://…/distribution.json\" }을 넣어 배포하세요.)".to_owned()),
-                    false,
-                ),
+                ServerList::NotConfigured => {
+                    // the official launcher with no server yet: one line in place (D-L13)
+                    return rect()
+                        .width(Size::fill())
+                        .height(Size::fill())
+                        .main_align(Alignment::Center)
+                        .cross_align(Alignment::Center)
+                        .padding(Gaps::new(TOP_BAR, 40., 40., 40.))
+                        .child(rect().width(Size::px(600.)).opacity(opacity).child(crate::widgets::DistributionField { p, state }))
+                        .into_element();
+                }
                 ServerList::BadSource(m) | ServerList::Failed(m) => ("서버 목록을 불러오지 못했어요.".to_owned(), Some(m), true),
                 ServerList::Ready(_) => unreachable!(),
             };

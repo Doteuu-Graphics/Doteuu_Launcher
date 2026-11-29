@@ -69,7 +69,7 @@ fn main() {
             .with_plugin(freya::borderless::BorderlessPlugin::new().with_corner_radius(12.))
             .with_window(
                 WindowConfig::new(app::app)
-                    .with_title("Dot Launcher")
+                    .with_title(dl_core::brand::NAME)
                     .with_size(1100., 700.)
                     .with_min_size(900., 580.)
                     .with_decorations(false)

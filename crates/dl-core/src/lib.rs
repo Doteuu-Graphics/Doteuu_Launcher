@@ -5,6 +5,7 @@
 //! replaced without touching it.
 
 pub mod accounts;
+pub mod brand;
 pub mod assets;
 pub mod auth;
 pub mod distribution;

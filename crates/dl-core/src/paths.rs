@@ -24,7 +24,7 @@ impl DataDirs {
         if let Some(dir) = std::env::var_os(DATA_DIR_ENV).filter(|v| !v.is_empty()) {
             return Ok(Self::at(dir));
         }
-        directories::ProjectDirs::from("com", "Doteuu", "Dot Launcher")
+        directories::ProjectDirs::from("com", crate::brand::DATA_ORG, crate::brand::DATA_NAME)
             .map(|dirs| Self::at(dirs.data_dir()))
             .ok_or(CoreError::NoDataDir)
     }

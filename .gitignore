@@ -28,3 +28,4 @@ _testdata/
 /docs/guides/*
 # Public user guides are allowed one by one:
 !/docs/guides/MICROSOFT_LOGIN_SETUP.md
+!/docs/guides/CUSTOMIZE.md

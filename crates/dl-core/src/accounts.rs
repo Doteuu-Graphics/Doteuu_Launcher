@@ -36,10 +36,10 @@ impl OsSecrets {
     /// The real data folder uses "Dot Launcher"; a test folder gets its own name.
     pub fn new(test_folder: Option<&Path>) -> Self {
         let service = match test_folder {
-            None => "Dot Launcher".to_owned(),
+            None => crate::brand::DATA_NAME.to_owned(),
             Some(dir) => {
                 let hash = Sha256::digest(dir.to_string_lossy().as_bytes());
-                format!("Dot Launcher (test {})", hex::encode(&hash[..4]))
+                format!("{} (test {})", crate::brand::DATA_NAME, hex::encode(&hash[..4]))
             }
         };
         Self { service }

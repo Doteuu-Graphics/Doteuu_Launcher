@@ -303,12 +303,17 @@ impl Component for SettingsPage {
                     Origin::Environment => "개발용 환경 변수",
                     Origin::LauncherConfig => "launcher.json",
                     Origin::BuiltIn => "빌드에 포함",
+                    Origin::Player => "직접 입력",
                 };
                 format!("{} ({by})", source.location)
             }
-            Ok(None) => "설정되지 않음".into(),
+            Ok(None) => match &current.distribution {
+                Some(typed) => format!("{typed} (직접 입력)"),
+                None => "설정되지 않음".into(),
+            },
             Err(e) => format!("사용할 수 없음: {e}"),
         };
+        let fixed = matches!(&boot().source, Ok(Some(_)));
         let dirs = &boot().dirs;
         page(
             p,
@@ -325,6 +330,16 @@ impl Component for SettingsPage {
                             .color(p.danger),
                     )
                 }))
+                .child(section_title(p, "서버 목록"))
+                .child(if fixed {
+                    card(p)
+                        .spacing(4.)
+                        .child(label().text("서버 관리자가 이 런처에 정해 둔 주소를 써요.").color(p.text))
+                        .child(label().text(source.clone()).font_size(12.).color(p.muted))
+                        .into_element()
+                } else {
+                    crate::widgets::DistributionField { p, state: self.state }.into_element()
+                })
                 .child(section_title(p, "화면"))
                 .child(setting_row(
                     p,
@@ -375,7 +390,7 @@ impl Component for SettingsPage {
                         .child(info_line(p, "설정 파일", boot().store.path().display().to_string()))
                         .child(info_line(p, "버전", env!("CARGO_PKG_VERSION").to_owned()))
                         // GPL-3.0 Appropriate Legal Notices + section 7(b) attribution (NOTICE)
-                        .child(info_line(p, "만든 곳", "Powered by Dot. Launcher & Dot. Core".to_owned()))
+                        .child(info_line(p, "만든 곳", dl_core::brand::ATTRIBUTION.to_owned()))
                         .child(info_line(
                             p,
                             "라이선스",

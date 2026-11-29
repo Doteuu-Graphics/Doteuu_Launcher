@@ -152,7 +152,7 @@ fn agent() -> ureq::Agent {
         .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(30)))
         .http_status_as_error(false)
-        .user_agent(concat!("DotLauncher/", env!("CARGO_PKG_VERSION")))
+        .user_agent(crate::brand::USER_AGENT)
         .build()
         .into()
 }

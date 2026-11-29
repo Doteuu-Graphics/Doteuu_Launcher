@@ -54,6 +54,9 @@ pub struct Settings {
     pub last_server: Option<String>,
     /// Memory for Minecraft: Java Edition (MiB, `-Xmx`)
     pub game_memory_mb: u32,
+    /// Server list address the player typed (used only when the administrator fixed none:
+    /// no `launcher.json`, no build-time address) — decision D-L13
+    pub distribution: Option<String>,
 }
 
 /// Choices offered for [`Settings::game_memory_mb`]
@@ -71,6 +74,7 @@ impl Default for Settings {
             close_behavior: CloseBehavior::Quit,
             last_server: None,
             game_memory_mb: 4096,
+            distribution: None,
         }
     }
 }

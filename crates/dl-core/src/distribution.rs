@@ -1,10 +1,12 @@
 //! The server list the administrator publishes: `distribution.json` (Doteuu Core
 //! MANIFEST_V1 §7). The launcher shows only these servers (decision D-L5).
 //!
-//! Where the file comes from is fixed by the administrator, never by the player:
+//! Where the file comes from (decision D-L13, replaces D-L5's "never the player"):
 //! 1. `DL_DISTRIBUTION` environment variable (development and tests; https URL or local file),
-//! 2. `launcher.json` next to the executable: `{ "distribution": "https://…" }`,
-//! 3. `DL_DISTRIBUTION_URL` set when the launcher was built.
+//! 2. `launcher.json` next to the executable: `{ "distribution": "https://…" }` (administrator),
+//! 3. `DL_DISTRIBUTION_URL` set when the launcher was built (administrator's own build),
+//! 4. the address the player typed in Settings — only when none of the above is set, so the
+//!    official launcher works with any server without rebuilding.
 //!
 //! The last document that loaded fine is cached so the list still shows offline.
 //!
@@ -49,6 +51,15 @@ pub enum Origin {
     Environment,
     LauncherConfig,
     BuiltIn,
+    /// Typed by the player in Settings
+    Player,
+}
+
+impl Origin {
+    /// Set by the administrator (or a developer): the player cannot change it in Settings
+    pub fn is_fixed(self) -> bool {
+        !matches!(self, Origin::Player)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +120,12 @@ pub fn resolve_source(
         }));
     }
     Ok(None)
+}
+
+/// The address the player typed in Settings (https only)
+pub fn player_source(value: &str) -> Result<Source, SourceError> {
+    let url = parse_https(value.trim(), Origin::Player)?;
+    Ok(Source { location: Location::Remote(url), origin: Origin::Player })
 }
 
 fn parse_https(value: &str, origin: Origin) -> Result<Url, SourceError> {
@@ -598,7 +615,7 @@ pub fn fetch_limited(location: &Location, limit: u64) -> Result<Vec<u8>, LoadErr
                 .https_only(true)
                 .max_redirects(5)
                 .timeout_global(Some(Duration::from_secs(20)))
-                .user_agent(concat!("DotLauncher/", env!("CARGO_PKG_VERSION")))
+                .user_agent(crate::brand::USER_AGENT)
                 .build()
                 .into();
             let mut response = agent
@@ -781,6 +798,18 @@ mod tests {
             resolve_reference_url(&base, "a/b.json").unwrap(),
             Location::File(PathBuf::from("dist").join("a/b.json"))
         );
+    }
+
+    #[test]
+    fn player_address_only_when_nothing_is_fixed() {
+        let typed = player_source(" https://example.github.io/dist/distribution.json ").unwrap();
+        assert_eq!(typed.origin, Origin::Player);
+        assert!(!Origin::Player.is_fixed());
+        assert!(Origin::LauncherConfig.is_fixed() && Origin::BuiltIn.is_fixed());
+        assert!(player_source("http://example.com/d.json").is_err());
+        assert!(player_source("example.com/d.json").is_err());
+        // resolve_source never returns the player's address: the app falls back to it only on Ok(None)
+        assert_eq!(resolve_source(None, None, None).unwrap(), None);
     }
 
     #[test]

@@ -16,13 +16,14 @@
 | `crates/dl-app` | 데스크톱 앱 (Freya UI) — 실행 파일 `dot-launcher` |
 | `spikes/` | UI 스택 비교용 임시 시제품 (곧 삭제) |
 
-## 서버 목록 지정 (관리자)
+## 서버 목록 지정
 
-런처는 관리자가 정한 `distribution.json`(Core 배포 명세 v1)만 읽는다. 플레이어는 서버를 추가하지 않는다. 찾는 순서:
+**고치지 않고 그대로 써도 돼요.** 공식 런처의 설정(또는 처음 화면)에 서버 관리자에게 받은 `distribution.json`(Core 배포 명세 v1) 주소를 한 줄 넣으면 그 서버들이 보여요. 내 서버용으로 이름·색을 바꿔 빌드하는 방법은 [docs/guides/CUSTOMIZE.md](docs/guides/CUSTOMIZE.md). 찾는 순서:
 
 1. 환경 변수 `DL_DISTRIBUTION` — 개발·시험용 (https 주소 또는 로컬 파일, 예: `dev/distribution.json`)
-2. 실행 파일 옆 `launcher.json` — `{ "distribution": "https://example.com/distribution.json" }`
-3. 빌드할 때 넣은 `DL_DISTRIBUTION_URL` 환경 변수
+2. 실행 파일 옆 `launcher.json` — `{ "distribution": "https://example.com/distribution.json" }` (관리자가 함께 배포)
+3. 빌드할 때 넣은 `DL_DISTRIBUTION_URL` (`.env`, 관리자의 자체 빌드)
+4. 플레이어가 설정에 넣은 주소 — 위 셋이 모두 없을 때만 (있으면 설정에서 바꿀 수 없게 보인다)
 
 마지막으로 받은 목록은 데이터 폴더에 저장해 두고, 인터넷이 안 되면 그 목록을 보여 준다.
 
