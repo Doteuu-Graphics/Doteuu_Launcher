@@ -113,6 +113,8 @@ pub struct AppState {
     pub slide_gen: State<u64>,
     pub live: State<HashMap<String, Live>>,
     pub notices: State<Notices>,
+    /// Counter that stops older notice refresh timers (a new server or reload starts a new one)
+    pub notice_gen: State<u64>,
     pub open_notice: State<Option<OpenNotice>>,
     /// Images inside notices and YouTube thumbnails, by address.
     pub notice_images: State<HashMap<String, Bytes>>,
@@ -214,10 +216,13 @@ impl AppState {
 
     pub fn load_notices(mut self, server: &Server) {
         self.open_notice.set(None);
+        let generation = *self.notice_gen.peek() + 1;
+        self.notice_gen.set(generation);
         let Some(source) = server.notices.clone() else {
             return self.notices.set(Notices::None);
         };
         self.notices.set(Notices::Loading);
+        let again = source.clone();
         background(
             move || notices::load_index(&boot().dirs, &source),
             move |result| {
@@ -227,7 +232,8 @@ impl AppState {
                 self.notices.set(match result {
                     Ok((items, stale)) => Notices::Ready { items, stale },
                     Err(e) => Notices::Failed(e.to_string()),
-                })
+                });
+                schedule_notice_refresh(self, generation, again);
             },
         );
     }
@@ -285,6 +291,41 @@ impl AppState {
             },
         );
     }
+}
+
+/// How often an open launcher looks for new or changed notices
+const NOTICE_REFRESH_SECS: u64 = 180;
+
+/// Re-reads the notices list now and then while the launcher is open, so notices the admin
+/// publishes show up without a restart. Quiet: the list on screen changes only when the notices
+/// changed, and an opened notice stays open. A newer server or reload stops this timer.
+fn schedule_notice_refresh(state: AppState, generation: u64, source: Location) {
+    background(
+        move || std::thread::sleep(std::time::Duration::from_secs(NOTICE_REFRESH_SECS)),
+        move |_| {
+            if *state.notice_gen.peek() != generation {
+                return;
+            }
+            let fetch = source.clone();
+            background(
+                move || notices::load_index(&boot().dirs, &fetch),
+                move |result| {
+                    let mut current = state.notices;
+                    if *state.notice_gen.peek() != generation {
+                        return;
+                    }
+                    if let Ok((items, stale)) = result {
+                        let same = matches!(&*current.peek(), Notices::Ready { items: old, .. } if *old == items);
+                        if !same {
+                            state.load_thumbnails(&items);
+                            current.set(Notices::Ready { items, stale });
+                        }
+                    }
+                    schedule_notice_refresh(state, generation, source);
+                },
+            );
+        },
+    );
 }
 
 /// Moves to the next slide after `seconds`, then again, until a newer timer replaces this one
@@ -402,6 +443,7 @@ pub fn app() -> impl IntoElement {
         slide_gen: use_state(|| 0),
         live: use_state(HashMap::new),
         notices: use_state(|| Notices::None),
+        notice_gen: use_state(|| 0),
         open_notice: use_state(|| None),
         notice_images: use_state(HashMap::new),
         picker_open: use_state(|| false),
