@@ -1,4 +1,4 @@
-//! Draws a notice document (from `dl_core::notices`) over the server banner.
+//! Draws a notice document (from `dl_core::notices`) inside its opened card.
 
 use dl_core::{
     distribution::Location,
@@ -6,11 +6,12 @@ use dl_core::{
 };
 use freya::prelude::*;
 
+use std::collections::HashMap;
+
 use crate::{
-    app::{AppState, open_link},
+    app::{OpenNotice, open_link},
     home::GlassButton,
     palette::Palette,
-    widgets::use_enter,
 };
 
 /// Images and video thumbnails a document needs, keyed by address.
@@ -28,94 +29,29 @@ pub fn image_sources(doc: &Doc) -> Vec<(String, Location)> {
         .collect()
 }
 
-#[derive(PartialEq)]
-pub struct NoticeOverlay {
-    pub p: Palette,
-    pub state: AppState,
-}
-
-impl Component for NoticeOverlay {
-    fn render(&self) -> impl IntoElement {
-        let p = self.p;
-        let state = self.state;
-        let (opacity, offset) = use_enter(state.settings.read().reduce_motion);
-        let Some(open) = state.open_notice.read().clone() else {
-            return rect().into_element();
-        };
-        let mut open_notice = state.open_notice;
-        let images = state.notice_images.read().clone();
-        let body = match &open.doc {
-            None => label().text("공지를 불러오는 중…").color(p.muted).into_element(),
-            Some(Err(e)) => label()
-                .text(format!("공지를 불러오지 못했어요: {e}"))
-                .color(p.danger)
-                .into_element(),
-            Some(Ok(doc)) => {
-                // Many notices start with their own title; don't show it twice.
-                let skip = matches!(doc.blocks.first(), Some(Block::Heading { spans, .. })
-                    if spans.iter().map(|s| s.text.as_str()).collect::<String>().trim() == open.notice.title.trim());
-                rect()
-                    .width(Size::fill())
-                    .spacing(12.)
-                    .children(
-                        doc.blocks
-                            .iter()
-                            .skip(usize::from(skip))
-                            .map(|block| render_block(p, block, &images)),
-                    )
-                    .into_element()
-            }
-        };
-        rect()
-            .width(Size::fill())
-            .height(Size::fill())
-            .corner_radius(22.)
-            .background(p.bg.with_a(225))
-            .padding(Gaps::new(18., 22., 18., 26.))
-            .spacing(10.)
-            .opacity(opacity)
-            .offset_y(offset)
-            .content(Content::Flex)
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .horizontal()
-                    .content(Content::Flex)
-                    .cross_align(Alignment::Center)
-                    .spacing(10.)
-                    .child(
-                        rect()
-                            .width(Size::flex(1.))
-                            .spacing(2.)
-                            .child(
-                                label()
-                                    .text(open.notice.title.clone())
-                                    .font_size(22.)
-                                    .font_weight(FontWeight::BOLD)
-                                    .color(p.text),
-                            )
-                            .children(
-                                open.notice
-                                    .published_at
-                                    .as_deref()
-                                    .map(|d| label().text(pretty_date(d)).font_size(12.).color(p.muted)),
-                            ),
-                    )
-                    .child(GlassButton {
-                        p,
-                        text: "닫기",
-                        on_press: EventHandler::new(move |_| open_notice.set(None)),
-                    }),
-            )
-            .child(
-                ScrollView::new().width(Size::fill()).height(Size::flex(1.)).child(
-                    rect()
-                        .width(Size::fill())
-                        .padding(Gaps::new(4., 16., 12., 0.))
-                        .child(body),
-                ),
-            )
-            .into_element()
+/// The body of an opened notice: loading text, an error, or its blocks (without a first
+/// heading that only repeats the title).
+pub fn doc_body(p: Palette, open: &OpenNotice, images: &HashMap<String, bytes::Bytes>) -> Element {
+    match &open.doc {
+        None => label().text("공지를 불러오는 중…").color(p.muted).into_element(),
+        Some(Err(e)) => label()
+            .text(format!("공지를 불러오지 못했어요: {e}"))
+            .color(p.danger)
+            .into_element(),
+        Some(Ok(doc)) => {
+            let skip = matches!(doc.blocks.first(), Some(Block::Heading { spans, .. })
+                if spans.iter().map(|s| s.text.as_str()).collect::<String>().trim() == open.notice.title.trim());
+            rect()
+                .width(Size::fill())
+                .spacing(12.)
+                .children(
+                    doc.blocks
+                        .iter()
+                        .skip(usize::from(skip))
+                        .map(|block| render_block(p, block, images)),
+                )
+                .into_element()
+        }
     }
 }
 
@@ -182,7 +118,7 @@ fn rich_text(p: Palette, spans: &[DocSpan], size: f32, color: Color, italic: boo
     }
 }
 
-fn render_block(p: Palette, block: &Block, images: &std::collections::HashMap<String, bytes::Bytes>) -> Element {
+fn render_block(p: Palette, block: &Block, images: &HashMap<String, bytes::Bytes>) -> Element {
     match block {
         Block::Heading { level, spans } => {
             let size = match level {
@@ -254,14 +190,14 @@ fn render_block(p: Palette, block: &Block, images: &std::collections::HashMap<St
         Block::Image { source, alt } => match images.get(&source.to_string()) {
             Some(bytes) => rect()
                 .width(Size::fill())
-                .max_height(Size::px(360.))
+                .max_height(Size::px(280.))
                 .corner_radius(12.)
                 .overflow(Overflow::Clip)
                 .child(
                     ImageViewer::new((source.to_string(), bytes.clone()))
                         .decode_mode(DecodeMode::Custom(Size2D::new(1280., 720.)))
                         .width(Size::fill())
-                        .height(Size::px(360.))
+                        .height(Size::px(280.))
                         .aspect_ratio(AspectRatio::Min)
                         .image_cover(ImageCover::Center),
                 )
@@ -278,8 +214,8 @@ fn render_block(p: Palette, block: &Block, images: &std::collections::HashMap<St
             let thumb = youtube_thumbnail(id).to_string();
             let url = url.clone();
             rect()
-                .width(Size::px(480.))
-                .height(Size::px(270.))
+                .width(Size::fill())
+                .height(Size::px(260.))
                 .corner_radius(12.)
                 .overflow(Overflow::Clip)
                 .background(p.surface_2)

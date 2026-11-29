@@ -12,7 +12,7 @@
 
 ### 서버 관리자
 - **서버 목록 만들기**: 도트 퍼블리셔로 서버를 만들고 게시하면 `distribution.json` 주소가 나와요. 손으로 만들 때는 Doteuu Core의 배포 명세 v1을 따라요.
-- **꾸미기 (빌드 없이)**: `distribution.json`의 `branding`으로 런처 위쪽 이름, 강조색, 로고, 기본 배경을 바꿀 수 있어요. 강조색은 배경과 대비가 3:1 이상일 때만 쓰여요.
+- **꾸미기 (빌드 없이)**: `distribution.json`의 `branding`으로 강조색, 로고, 기본 배경을 바꿀 수 있어요. 강조색은 배경과 대비가 3:1 이상일 때만 쓰여요.
   ```json
   "branding": { "name": "우리 서버", "accentColor": "#3A6EA5" }
   ```
@@ -29,7 +29,7 @@
 | 값 | 뜻 |
 | --- | --- |
 | `NAME`, `NAME_KO` | 창 제목·정보 화면의 이름 |
-| `LOGO_TEXT` | 위쪽 막대 왼쪽의 로고 글자 |
+| `LOGO_SVG` | 위쪽 막대 왼쪽의 로고. `crates/dl-core/assets/wordmark.svg`를 내 로고로 바꿔요(글자는 `currentColor`, 강조색 자리는 `#ACCENT`) |
 | `DATA_ORG`, `DATA_NAME` | 데이터 폴더와 OS 자격 증명 이름 — 공식 런처와 섞이지 않게 **꼭 바꾸세요** |
 | `USER_AGENT` | 다운로드할 때 알리는 프로그램 이름 |
 | `ACCENT_LIGHT`, `ACCENT_DARK` | 강조색(밝은·어두운 테마) |

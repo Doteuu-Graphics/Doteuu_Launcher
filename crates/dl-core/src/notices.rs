@@ -35,6 +35,8 @@ pub struct Notice {
     /// Seconds since the epoch (UTC) parsed from `publishedAt`, for sorting.
     pub published_ts: Option<i64>,
     pub summary: Option<String>,
+    /// Card thumbnail (C-8, MANIFEST_V1 §7.5). Decoration: not hash-pinned.
+    pub image: Option<Location>,
     pub body: Location,
     pub kind: BodyKind,
     pub pinned: bool,
@@ -56,6 +58,7 @@ struct RawItem {
     title: Option<String>,
     published_at: Option<String>,
     summary: Option<String>,
+    image: Option<String>,
     body: Option<String>,
     #[serde(rename = "type")]
     kind: Option<String>,
@@ -142,6 +145,8 @@ pub fn parse_index(bytes: &[u8], base: &Location) -> Result<Vec<Notice>, String>
                 published_ts: item.published_at.as_deref().and_then(parse_timestamp),
                 published_at: item.published_at,
                 summary: item.summary.filter(|s| !s.trim().is_empty()),
+                // a bad thumbnail address only loses the thumbnail
+                image: item.image.and_then(|u| resolve_reference_url(base, &u).ok()),
                 body,
                 kind,
                 pinned: item.pinned,
@@ -832,6 +837,23 @@ mod tests {
             items[0].body,
             Location::Remote(url::Url::parse("https://example.com/notices/c.md").unwrap())
         );
+    }
+
+    #[test]
+    fn thumbnail_is_optional_and_a_bad_one_is_dropped() {
+        let json = r#"{"format":"dot.notices","schemaVersion":1,"items":[
+            {"id":"a","title":"썸네일","body":"a.md","image":"img/a.jpg"},
+            {"id":"b","title":"나쁜 썸네일","body":"b.md","image":"http://evil.example/b.jpg"},
+            {"id":"c","title":"없음","body":"c.md"}]}"#;
+        let items = parse_index(json.as_bytes(), &base()).unwrap();
+        assert_eq!(items.len(), 3);
+        let image = |id: &str| items.iter().find(|n| n.id == id).unwrap().image.clone();
+        assert_eq!(
+            image("a"),
+            Some(Location::Remote(url::Url::parse("https://example.com/notices/img/a.jpg").unwrap()))
+        );
+        assert_eq!(image("b"), None);
+        assert_eq!(image("c"), None);
     }
 
     #[test]

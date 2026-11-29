@@ -218,6 +218,8 @@ pub struct Server {
     pub edition: Edition,
     pub host: String,
     pub port: u16,
+    /// Bedrock address of a Java server that Bedrock players can join too (C-1, §7.6)
+    pub bedrock: Option<(String, u16)>,
     pub icon: Option<Image>,
     /// Background slides for the home screen (`banner` first, then `banners`)
     pub banners: Vec<Image>,
@@ -231,7 +233,33 @@ pub struct Server {
     pub default_channel: usize,
 }
 
+/// Who can join a server, for the badge next to its name
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Players {
+    JavaOnly,
+    BedrockOnly,
+    Both,
+}
+
+impl Players {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::JavaOnly => "Java Only",
+            Self::BedrockOnly => "Bedrock Only",
+            Self::Both => "Java & Bedrock",
+        }
+    }
+}
+
 impl Server {
+    pub fn players(&self) -> Players {
+        match (self.edition, self.bedrock.is_some()) {
+            (Edition::Bedrock, _) => Players::BedrockOnly,
+            (Edition::Java, true) => Players::Both,
+            (Edition::Java, false) => Players::JavaOnly,
+        }
+    }
+
     pub fn address(&self) -> String {
         if self.port == self.edition.default_port() {
             self.host.clone()
@@ -316,6 +344,7 @@ struct RawServer {
     description: Option<String>,
     edition: Option<String>,
     address: Option<RawAddress>,
+    bedrock: Option<RawBedrock>,
     icon: Option<RawReference>,
     banner: Option<RawReference>,
     #[serde(default)]
@@ -325,6 +354,11 @@ struct RawServer {
     #[serde(default)]
     channels: Vec<RawChannel>,
     default_channel: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawBedrock {
+    address: Option<RawAddress>,
 }
 
 #[derive(Deserialize)]
@@ -563,6 +597,16 @@ pub fn parse(bytes: &[u8], base: &Location) -> Result<Distribution, DocumentErro
             .collect();
         let slide_seconds = s.slide_seconds.unwrap_or(SLIDE_SECONDS).clamp(3, 600);
         let notices = notices_location(base, s.notices, &format!("{sid}/notices"))?.or_else(|| shared_notices.clone());
+        // crossplay is shown, not required: a bad bedrock entry only drops the Bedrock badge
+        let bedrock = (edition == Edition::Java)
+            .then_some(s.bedrock)
+            .flatten()
+            .map(|b| {
+                let a = b.address;
+                let h = a.as_ref().and_then(|a| a.host.clone()).filter(|h| !h.is_empty() && !h.contains([' ', '/']));
+                let p = a.and_then(|a| a.port).filter(|p| (1..=65535).contains(p)).map_or(19132, |p| p as u16);
+                (h.unwrap_or_else(|| host.clone()), p)
+            });
         servers.push(Server {
             id: sid,
             name,
@@ -570,6 +614,7 @@ pub fn parse(bytes: &[u8], base: &Location) -> Result<Distribution, DocumentErro
             edition,
             host,
             port,
+            bedrock,
             icon,
             banners,
             slide_seconds,
@@ -807,6 +852,22 @@ mod tests {
             Image::Link(Location::Remote(Url::parse("https://files.example.com/net/slides/d.jpg").unwrap()))
         );
         assert_eq!(s.slide_seconds, 3);
+    }
+
+    #[test]
+    fn players_badge_follows_crossplay() {
+        let d = parse(&with_server(|_| {}), &base()).unwrap();
+        assert_eq!(d.servers[0].players(), Players::JavaOnly);
+        let d = parse(
+            &with_server(|s| s["bedrock"] = serde_json::json!({ "address": { "host": "be.example.com", "port": 19133 } })),
+            &base(),
+        )
+        .unwrap();
+        assert_eq!(d.servers[0].players(), Players::Both);
+        assert_eq!(d.servers[0].bedrock, Some(("be.example.com".into(), 19133)));
+        // no address: same host, Geyser's default port
+        let d = parse(&with_server(|s| s["bedrock"] = serde_json::json!({})), &base()).unwrap();
+        assert_eq!(d.servers[0].bedrock.as_ref().map(|b| b.1), Some(19132));
     }
 
     #[test]

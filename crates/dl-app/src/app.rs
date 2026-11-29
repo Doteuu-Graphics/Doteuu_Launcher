@@ -221,11 +221,36 @@ impl AppState {
         background(
             move || notices::load_index(&boot().dirs, &source),
             move |result| {
+                if let Ok((items, _)) = &result {
+                    self.load_thumbnails(items);
+                }
                 self.notices.set(match result {
                     Ok((items, stale)) => Notices::Ready { items, stale },
                     Err(e) => Notices::Failed(e.to_string()),
                 })
             },
+        );
+    }
+
+    /// Fetches the card thumbnails (C-8) not loaded yet. A failed one just shows the plain card.
+    fn load_thumbnails(mut self, items: &[Notice]) {
+        let missing: Vec<(String, Location)> = items
+            .iter()
+            .filter_map(|n| n.image.clone())
+            .map(|loc| (loc.to_string(), loc))
+            .filter(|(key, _)| !self.notice_images.peek().contains_key(key))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        background(
+            move || {
+                missing
+                    .into_iter()
+                    .filter_map(|(key, loc)| notices::load_image(&loc).ok().map(|b| (key, Bytes::from(b))))
+                    .collect::<Vec<_>>()
+            },
+            move |fetched| self.notice_images.write().extend(fetched),
         );
     }
 
@@ -435,15 +460,6 @@ pub fn app() -> impl IntoElement {
     let index = *state.slide.read();
     let banner = (!slides.is_empty()).then(|| slides[index % slides.len()].clone());
     let previous = (slides.len() > 1).then(|| slides[(index + slides.len() - 1) % slides.len()].clone());
-    let brand = match &*state.servers.read() {
-        ServerList::Ready(loaded) => loaded
-            .distribution
-            .branding
-            .name
-            .clone()
-            .or_else(|| loaded.distribution.name.clone()),
-        _ => None,
-    };
 
     rect()
         .width(Size::fill())
@@ -485,7 +501,6 @@ pub fn app() -> impl IntoElement {
         .child(TopBar {
             p,
             page: state.page,
-            brand,
             accounts: state.accounts,
         })
         .children((*state.picker_open.read()).then(|| home::ServerPicker { p, state }.into_element()))
@@ -495,7 +510,6 @@ pub fn app() -> impl IntoElement {
 struct TopBar {
     p: Palette,
     page: State<Page>,
-    brand: Option<String>,
     accounts: State<dl_core::accounts::AccountList>,
 }
 
@@ -518,34 +532,7 @@ impl Component for TopBar {
                     .width(Size::flex(1.))
                     .horizontal()
                     .cross_align(Alignment::Center)
-                    .spacing(12.)
-                    .child(
-                        rect()
-                            .horizontal()
-                            .cross_align(Alignment::End)
-                            .child(
-                                label()
-                                    .text(dl_core::brand::LOGO_TEXT)
-                                    .font_size(24.)
-                                    .font_weight(FontWeight::BOLD)
-                                    .color(p.text),
-                            )
-                            .child(
-                                rect()
-                                    .width(Size::px(7.))
-                                    .height(Size::px(7.))
-                                    .corner_radius(4.)
-                                    .background(p.key)
-                                    .margin(Gaps::new(0., 0., 6., 2.)),
-                            ),
-                    )
-                    .children(self.brand.clone().map(|name| {
-                        label()
-                            .text(name)
-                            .font_size(13.)
-                            .color(p.muted)
-                            .margin(Gaps::new(4., 0., 0., 0.))
-                    })),
+                    .child(wordmark(p, 26.)),
             )
             .child(
                 rect()
@@ -569,6 +556,24 @@ impl Component for TopBar {
                     .child(window_button(TitlebarAction::Close, |_| {})),
             )
     }
+}
+
+/// The top-left logo (`brand::LOGO_SVG`): text in the theme's text color, `#ACCENT` in the accent.
+fn wordmark(p: Palette, height: f32) -> impl IntoElement {
+    let svg = dl_core::brand::LOGO_SVG.replace("#ACCENT", &format!("#{:02X}{:02X}{:02X}", p.key.r(), p.key.g(), p.key.b()));
+    let (w, h) = view_box(&svg).unwrap_or((6., 1.));
+    SvgViewer::new(Bytes::from(svg))
+        .color(p.text)
+        .width(Size::px(height * w / h))
+        .height(Size::px(height))
+}
+
+/// Width and height of an SVG's `viewBox`
+fn view_box(svg: &str) -> Option<(f32, f32)> {
+    let start = svg.find("viewBox=\"")? + "viewBox=\"".len();
+    let end = start + svg[start..].find('"')?;
+    let v: Vec<f32> = svg[start..end].split_whitespace().filter_map(|n| n.parse().ok()).collect();
+    (v.len() == 4 && v[2] > 0. && v[3] > 0.).then(|| (v[2], v[3]))
 }
 
 fn window_button(action: TitlebarAction, apply: fn(&mut freya::winit::window::Window)) -> impl IntoElement {

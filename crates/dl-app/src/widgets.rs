@@ -77,6 +77,7 @@ pub fn chip(p: Palette, text: impl Into<String>, key: bool) -> impl IntoElement 
             label()
                 .text(text.into())
                 .font_size(12.5)
+                .max_lines(1)
                 .color(if key { p.key_text } else { p.muted }),
         )
 }

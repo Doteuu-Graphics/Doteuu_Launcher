@@ -1,5 +1,5 @@
-//! Home: the chosen server over its banner (name, status, MOTD, play), the notice cards
-//! along the bottom, a notice opened over the banner, and the server picker popup.
+//! Home: the chosen server over its banner (name, status, MOTD, play), the notices down the
+//! right side (a pressed card opens in place), and the server picker popup.
 
 use bytes::Bytes;
 use dl_core::{
@@ -11,7 +11,6 @@ use freya::{animation::*, prelude::*};
 use crate::{
     play::PlayState,
     app::{AppState, Live, Notices, ServerList, TOP_BAR},
-    notice_view::NoticeOverlay,
     palette::Palette,
     widgets::{PrimaryButton, card, chip, use_enter},
 };
@@ -144,40 +143,31 @@ impl Component for Home {
         };
         let live = state.live.read().get(&server.id).cloned();
         let notices = state.notices.read().clone();
-        let open = state.open_notice.read().is_some();
-
         let offline = loaded.stale_because.is_some();
 
+        // the server on the left, low on the banner; notices down the right side
         rect()
             .width(Size::fill())
             .height(Size::fill())
-            .padding(Gaps::new(TOP_BAR, 44., 26., 44.))
+            .padding(Gaps::new(TOP_BAR, 32., 26., 44.))
+            .horizontal()
             .content(Content::Flex)
+            .spacing(28.)
             .opacity(opacity)
             .offset_y(offset)
-            // the notice reader takes the upper area; otherwise the hero sits low on the banner
-            .child(if open {
+            .child(
                 rect()
-                    .width(Size::fill())
-                    .height(Size::flex(1.))
-                    .padding(Gaps::new(8., 0., 14., 0.))
-                    .child(NoticeOverlay { p, state })
-                    .into_element()
-            } else {
-                rect()
-                    .width(Size::fill())
-                    .height(Size::flex(1.))
+                    .width(Size::flex(1.))
+                    .height(Size::fill())
                     .main_align(Alignment::End)
-                    .padding(Gaps::new(0., 0., 18., 0.))
                     .child(Hero {
                         p,
                         state,
                         server: server.clone(),
                         live,
-                    })
-                    .into_element()
-            })
-            .child(notice_strip(p, state, notices, offline, reload))
+                    }),
+            )
+            .child(NoticePanel { p, state, notices, offline, reload })
             .into_element()
     }
 }
@@ -231,8 +221,6 @@ impl Component for Hero {
         let p = self.p;
         let state = self.state;
         let server = &self.server;
-        let mut name_hover = use_state(|| false);
-        let mut picker = state.picker_open;
         let bedrock_elsewhere = server.edition == Edition::Bedrock && !cfg!(target_os = "windows");
 
         let (dot, status_text, motd) = match &self.live {
@@ -259,27 +247,15 @@ impl Component for Hero {
         rect()
             .width(Size::fill())
             .spacing(10.)
-            // server name: click to choose another server
+            // icon, name and who can join
             .child(
                 rect()
                     .horizontal()
                     .cross_align(Alignment::Center)
                     .spacing(14.)
-                    .child(
-                        rect()
-                            .horizontal()
-                            .cross_align(Alignment::Center)
-                            .spacing(10.)
-                            .padding(Gaps::new(2., 10., 2., 0.))
-                            .corner_radius(12.)
-                            .background(if *name_hover.read() { p.glass } else { Color::TRANSPARENT })
-                            .on_pointer_enter(move |_| name_hover.set(true))
-                            .on_pointer_leave(move |_| name_hover.set(false))
-                            .on_press(move |_| picker.set(true))
-                            .child(server_icon(p, &server.id, &server.name, state.icons.read().get(&server.id).cloned(), 56.))
-                            .child(label().text(server.name.clone()).font_size(52.).font_weight(FontWeight::BOLD).color(p.text))
-                            .child(label().text("⌄").font_size(30.).color(p.muted).margin(Gaps::new(0., 0., 14., 0.))),
-                    ),
+                    .child(server_icon(p, &server.id, &server.name, state.icons.read().get(&server.id).cloned(), 56.))
+                    .child(label().text(server.name.clone()).font_size(52.).font_weight(FontWeight::BOLD).color(p.text))
+                    .child(chip(p, server.players().label(), true)),
             )
             // live status + MOTD
             .child(
@@ -293,13 +269,6 @@ impl Component for Hero {
                     .child(label().text(status_text).font_size(13.5).color(p.text)),
             )
             .children(motd.into_iter().take(2).map(|line| label().text(line).font_size(15.).color(p.text).max_lines(1)))
-            .child(
-                rect()
-                    .horizontal()
-                    .spacing(8.)
-                    .child(chip(p, server.edition.label(), true))
-                    .child(chip(p, server.address(), false)),
-            )
             .children(
                 server
                     .description
@@ -324,16 +293,22 @@ impl Component for Hero {
                             .font_size(12.5)
                             .color(p.muted),
                     )
-                    .child(GlassButton {
-                        p,
-                        text: "주소 복사",
-                        on_press: EventHandler::new({
-                            let address = format!("{}:{}", server.host, server.port);
-                            move |_| {
-                                let _ = Clipboard::set(address.clone());
-                            }
-                        }),
-                    })
+                    .child(
+                        rect()
+                            .horizontal()
+                            .spacing(8.)
+                            .child(GlassButton {
+                                p,
+                                text: "주소 복사",
+                                on_press: EventHandler::new({
+                                    let address = format!("{}:{}", server.host, server.port);
+                                    move |_| {
+                                        let _ = Clipboard::set(address.clone());
+                                    }
+                                }),
+                            })
+                            .child(PickServerButton { p, state }),
+                    )
                     .into_element()
             } else if server.edition == Edition::Java {
                 play_area(p, self.state, server.clone())
@@ -344,6 +319,7 @@ impl Component for Hero {
                     .spacing(14.)
                     .margin(Gaps::new(6., 0., 0., 0.))
                     .child(PrimaryButton { p, text: "플레이", enabled: false, on_press: EventHandler::new(|_| {}) })
+                    .child(PickServerButton { p, state })
                     .child(label().text("Bedrock 실행은 곧 지원돼요").font_size(12.5).color(p.muted))
                     .into_element()
             })
@@ -448,6 +424,7 @@ fn play_row(
         .cross_align(Alignment::Center)
         .spacing(14.)
         .child(PrimaryButton { p, text: if busy { "준비 중…" } else { "플레이" }, enabled: !busy, on_press: EventHandler::new(on_play) })
+        .child(PickServerButton { p, state })
         .child(status)
         .children(allow_hosts.map(|hosts| {
             let server = server.clone();
@@ -478,87 +455,123 @@ fn play_row(
         .into_element()
 }
 
-fn notice_strip(
+/// Notice list width, and its width while a notice is open
+const PANEL_WIDTH: f32 = 340.;
+const PANEL_OPEN_WIDTH: f32 = 480.;
+/// Card thumbnail height and the whole card's height (thumbnail + title + date)
+const THUMB_HEIGHT: f32 = 150.;
+const CARD_HEIGHT: f32 = THUMB_HEIGHT + 62.;
+const CARD_GAP: f32 = 12.;
+
+/// Notices down the right side, newest first (pinned ones stay on top, MANIFEST_V1 §7.5).
+/// Cards show a thumbnail and the title; cards leaving the top or bottom of the list fade out.
+/// A pressed card widens the panel and opens in place, its body scrolling inside the card.
+#[derive(PartialEq)]
+struct NoticePanel {
     p: Palette,
     state: AppState,
     notices: Notices,
     offline: bool,
     reload: EventHandler<()>,
-) -> impl IntoElement {
-    let open_id = state.open_notice.read().as_ref().map(|o| o.notice.id.clone());
-    let (items, status): (Vec<Notice>, Option<String>) = match notices {
-        Notices::None => (vec![], None),
-        Notices::Loading => (vec![], Some("공지를 불러오는 중…".into())),
-        Notices::Failed(e) => (vec![], Some(format!("공지를 불러오지 못했어요: {e}"))),
-        Notices::Ready { items, stale } => {
-            let status = if items.is_empty() {
-                Some("공지가 없어요.".into())
-            } else if stale {
-                Some("저장해 둔 공지를 보여 주고 있어요.".into())
-            } else {
-                None
-            };
-            (items, status)
-        }
-    };
-    rect()
-        .width(Size::fill())
-        .spacing(10.)
-        .child(
-            rect()
-                .width(Size::fill())
-                .horizontal()
-                .content(Content::Flex)
-                .cross_align(Alignment::Center)
-                .child(
-                    label()
-                        .text("공지")
-                        .font_size(13.)
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .color(p.text),
-                )
-                .child(
-                    label()
-                        // only what needs attention: loading, a failure or an old copy
-                        .text(
-                            status
-                                .or(offline.then(|| "인터넷 연결이 안 돼 저장해 둔 목록이에요".to_owned()))
-                                .map(|s| format!("  ·  {s}"))
-                                .unwrap_or_default(),
-                        )
-                        .font_size(12.)
-                        .color(p.muted)
-                        .width(Size::flex(1.))
-                        .max_lines(1),
-                )
-                .child(GlassButton {
-                    p,
-                    text: "다시 불러오기",
-                    on_press: reload,
-                }),
-        )
-        .children((!items.is_empty()).then(|| {
-            rect()
-                .width(Size::fill())
-                .height(Size::px(92.))
-                .horizontal()
-                .content(Content::Flex)
-                .spacing(12.)
-                .children(items.into_iter().take(4).map(|notice| NoticeCard {
-                    p,
-                    state,
-                    selected: open_id.as_deref() == Some(notice.id.as_str()),
-                    notice,
-                }))
-        }))
 }
 
+impl Component for NoticePanel {
+    fn render(&self) -> impl IntoElement {
+        let p = self.p;
+        let state = self.state;
+        let reduce = state.settings.read().reduce_motion;
+        let open = state.open_notice.read().clone();
+        let target = if open.is_some() { PANEL_OPEN_WIDTH } else { PANEL_WIDTH };
+        let width = use_animation_transition(target, move |from: f32, to: f32| {
+            AnimNum::new(from, to).time(if reduce { 1 } else { 260 }).ease(Ease::Out)
+        });
+        let width = width.get().value();
+        let scroll = use_scroll_controller(ScrollConfig::default);
+
+        let (items, status): (Vec<Notice>, Option<String>) = match self.notices.clone() {
+            Notices::None => (vec![], Some("공지가 없어요".into())),
+            Notices::Loading => (vec![], Some("불러오는 중…".into())),
+            Notices::Failed(e) => (vec![], Some(format!("불러오지 못했어요: {e}"))),
+            Notices::Ready { items, stale } => {
+                let status = if items.is_empty() {
+                    Some("공지가 없어요".into())
+                } else if stale {
+                    Some("저장해 둔 공지예요".into())
+                } else {
+                    None
+                };
+                (items, status)
+            }
+        };
+        let status = status.or(self.offline.then(|| "인터넷 연결이 안 돼 저장해 둔 목록이에요".to_owned()));
+
+        let body: Element = if let Some(open) = open {
+            OpenCard { p, state, open }.into_element()
+        } else if items.is_empty() {
+            rect().into_element()
+        } else {
+            // fade each card by how far it has left the visible area
+            let y = scroll.position().y;
+            let view = (*scroll.bounds.read()).map(|(_, viewport)| viewport.height).unwrap_or(f32::MAX);
+            let fade = CARD_HEIGHT * 0.6;
+            let images = state.notice_images.read().clone();
+            ScrollView::new_controlled(scroll)
+                .width(Size::fill())
+                .height(Size::flex(1.))
+                .show_scrollbar(false)
+                .spacing(CARD_GAP)
+                .children(items.into_iter().enumerate().map(|(i, notice)| {
+                    let top = i as f32 * (CARD_HEIGHT + CARD_GAP) + y;
+                    let above = ((top + fade) / fade).clamp(0., 1.);
+                    let below = ((view - top - CARD_HEIGHT + fade) / fade).clamp(0., 1.);
+                    let thumb = notice.image.as_ref().and_then(|l| images.get(&l.to_string()).cloned());
+                    NoticeCard {
+                        p,
+                        state,
+                        notice,
+                        thumb,
+                        opacity: above.min(below),
+                    }
+                    .into_element()
+                }))
+                .into_element()
+        };
+
+        rect()
+            .width(Size::px(width))
+            .height(Size::fill())
+            .spacing(10.)
+            .content(Content::Flex)
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .horizontal()
+                    .content(Content::Flex)
+                    .cross_align(Alignment::Center)
+                    .spacing(8.)
+                    .child(label().text("공지").font_size(15.).font_weight(FontWeight::SEMI_BOLD).color(p.text))
+                    .child(
+                        label()
+                            .text(status.unwrap_or_default())
+                            .font_size(12.)
+                            .color(p.muted)
+                            .width(Size::flex(1.))
+                            .max_lines(1),
+                    )
+                    .child(GlassButton { p, text: "다시 불러오기", on_press: self.reload.clone() }),
+            )
+            .child(body)
+    }
+}
+
+/// A notice in the list: thumbnail (or a plain tile) and the title.
 #[derive(PartialEq)]
 struct NoticeCard {
     p: Palette,
     state: AppState,
     notice: Notice,
-    selected: bool,
+    thumb: Option<Bytes>,
+    opacity: f32,
 }
 
 impl Component for NoticeCard {
@@ -567,60 +580,153 @@ impl Component for NoticeCard {
         let state = self.state;
         let mut hover = use_state(|| false);
         let notice = self.notice.clone();
-        let selected = self.selected;
-        let mut open_notice = state.open_notice;
+        let date = self.notice.published_at.as_deref().map(crate::notice_view::pretty_date);
         rect()
-            .width(Size::flex(1.))
-            .height(Size::fill())
-            .corner_radius(14.)
-            .padding(Gaps::new_symmetric(12., 14.))
-            .spacing(4.)
-            .background(if selected || *hover.read() {
-                p.glass_strong
-            } else {
-                p.glass
-            })
-            .border(selected.then(|| Border::new().fill(p.key).width(1.5)))
+            .width(Size::fill())
+            .height(Size::px(CARD_HEIGHT))
+            .corner_radius(16.)
+            .overflow(Overflow::Clip)
+            .opacity(self.opacity)
+            .background(if *hover.read() { p.glass_strong } else { p.glass })
             .on_pointer_enter(move |_| hover.set(true))
             .on_pointer_leave(move |_| hover.set(false))
-            .on_press(move |_| {
-                if selected {
-                    open_notice.set(None)
-                } else {
-                    state.open(notice.clone())
-                }
-            })
+            .on_press(move |_| state.open(notice.clone()))
+            .child(thumbnail(p, &self.notice, self.thumb.clone(), THUMB_HEIGHT))
             .child(
                 rect()
-                    .horizontal()
-                    .spacing(6.)
-                    .children(self.notice.pinned.then(|| chip(p, "고정", true)))
+                    .width(Size::fill())
+                    .padding(Gaps::new(10., 14., 10., 14.))
+                    .spacing(3.)
                     .child(
                         label()
-                            .text(
-                                self.notice
-                                    .published_at
-                                    .clone()
-                                    .map(|d| d.chars().take(10).collect::<String>())
-                                    .unwrap_or_default(),
-                            )
-                            .font_size(11.5)
-                            .color(p.muted),
-                    ),
+                            .text(self.notice.title.clone())
+                            .font_weight(FontWeight::SEMI_BOLD)
+                            .color(p.text)
+                            .max_lines(1),
+                    )
+                    .child(label().text(date.unwrap_or_default()).font_size(12.).color(p.muted).max_lines(1)),
             )
+    }
+}
+
+/// The card's picture: the notice thumbnail, or a tile in the accent colour with the pin mark.
+fn thumbnail(p: Palette, notice: &Notice, bytes: Option<Bytes>, height: f32) -> Element {
+    let key = notice.image.as_ref().map(|l| l.to_string()).unwrap_or_default();
+    rect()
+        .width(Size::fill())
+        .height(Size::px(height))
+        .background(
+            LinearGradient::new()
+                .angle(135.)
+                .stop((p.key_soft, 0.))
+                .stop((p.surface_2, 100.)),
+        )
+        .children(bytes.map(|bytes| {
+            ImageViewer::new((format!("{key}@thumb"), bytes))
+                .decode_mode(DecodeMode::Custom(Size2D::new(960., 540.)))
+                .width(Size::fill())
+                .height(Size::fill())
+                .aspect_ratio(AspectRatio::Max)
+                .image_cover(ImageCover::Center)
+                .into_element()
+        }))
+        .children(notice.pinned.then(|| {
+            rect()
+                .position(Position::new_absolute().top(10.).left(10.))
+                .layer(1)
+                .child(chip(p, "고정", true))
+                .into_element()
+        }))
+        .into_element()
+}
+
+/// An opened notice: the card grows into the panel and its contents scroll inside it.
+#[derive(PartialEq)]
+struct OpenCard {
+    p: Palette,
+    state: AppState,
+    open: crate::app::OpenNotice,
+}
+
+impl Component for OpenCard {
+    fn render(&self) -> impl IntoElement {
+        let p = self.p;
+        let state = self.state;
+        let (opacity, offset) = use_enter(state.settings.read().reduce_motion);
+        let mut open_notice = state.open_notice;
+        let images = state.notice_images.read().clone();
+        let notice = &self.open.notice;
+        let thumb = notice.image.as_ref().and_then(|l| images.get(&l.to_string()).cloned());
+        rect()
+            .width(Size::fill())
+            .height(Size::flex(1.))
+            .corner_radius(18.)
+            .overflow(Overflow::Clip)
+            .background(p.bg.with_a(235))
+            .opacity(opacity)
+            .offset_y(offset)
             .child(
-                label()
-                    .text(self.notice.title.clone())
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .color(p.text)
-                    .max_lines(1),
+                ScrollView::new().width(Size::fill()).height(Size::fill()).child(
+                    rect()
+                        .width(Size::fill())
+                        .child(thumbnail(p, notice, thumb, 200.))
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .padding(Gaps::new(16., 22., 24., 22.))
+                                .spacing(12.)
+                                .child(
+                                    rect()
+                                        .width(Size::fill())
+                                        .spacing(3.)
+                                        .child(
+                                            label()
+                                                .text(notice.title.clone())
+                                                .font_size(21.)
+                                                .font_weight(FontWeight::BOLD)
+                                                .color(p.text),
+                                        )
+                                        .children(notice.published_at.as_deref().map(|d| {
+                                            label()
+                                                .text(crate::notice_view::pretty_date(d))
+                                                .font_size(12.)
+                                                .color(p.muted)
+                                        })),
+                                )
+                                .child(crate::notice_view::doc_body(p, &self.open, &images)),
+                        ),
+                ),
             )
-            .children(
-                self.notice
-                    .summary
-                    .clone()
-                    .map(|s| label().text(s).font_size(12.).color(p.muted).max_lines(1)),
+            // close stays in the corner while the body scrolls
+            .child(
+                rect()
+                    .position(Position::new_absolute().top(12.).right(12.))
+                    .layer(5)
+                    .child(GlassButton { p, text: "닫기", on_press: EventHandler::new(move |_| open_notice.set(None)) }),
             )
+    }
+}
+
+/// Opens the server picker; sits next to the play button.
+#[derive(PartialEq)]
+struct PickServerButton {
+    p: Palette,
+    state: AppState,
+}
+
+impl Component for PickServerButton {
+    fn render(&self) -> impl IntoElement {
+        let p = self.p;
+        let mut hover = use_state(|| false);
+        let mut picker = self.state.picker_open;
+        rect()
+            .padding(Gaps::new_symmetric(10., 18.))
+            .corner_radius(12.)
+            .background(if *hover.read() { p.glass_strong } else { p.glass })
+            .on_pointer_enter(move |_| hover.set(true))
+            .on_pointer_leave(move |_| hover.set(false))
+            .on_press(move |_| picker.set(true))
+            .child(label().text("서버 선택").font_weight(FontWeight::SEMI_BOLD).color(p.text))
     }
 }
 

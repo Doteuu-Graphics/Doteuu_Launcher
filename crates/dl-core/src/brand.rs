@@ -10,8 +10,9 @@
 pub const NAME: &str = "Dot Launcher";
 /// 한국어 화면에 보일 이름
 pub const NAME_KO: &str = "도트 런처";
-/// 위쪽 막대 왼쪽의 로고 글자 (옆에 강조색 점이 붙어요)
-pub const LOGO_TEXT: &str = "dot";
+/// 위쪽 막대 왼쪽의 로고 (SVG, `crates/dl-core/assets/wordmark.svg`). 그 파일을 내 로고로 바꾸세요.
+/// `currentColor`는 테마 글자색, `#ACCENT`는 강조색으로 바뀌어 그려지고, 높이에 맞춰 크기가 정해져요.
+pub const LOGO_SVG: &str = include_str!("../assets/wordmark.svg");
 
 /// 데이터 폴더와 OS 자격 증명(로그인 정보) 이름. 공식 런처와 함께 설치해도 섞이지 않게
 /// 내 런처 이름으로 바꾸세요. 한 번 배포한 뒤 바꾸면 플레이어가 다시 로그인해야 해요.
