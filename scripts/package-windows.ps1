@@ -11,7 +11,11 @@
   결과: target\release\bundle\
     DotLauncher_<버전>_x64-setup.exe
     DotLauncher_<버전>_x64_portable.zip
+
+.PARAMETER PortableOnly
+  설치 파일은 건너뛰고 포터블 zip만 다시 만든다(릴리스 워크플로가 서명한 exe로 zip을 만들 때).
 #>
+param([switch]$PortableOnly)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $version = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
@@ -34,12 +38,13 @@ Write-Text (Join-Path $stage 'NOTICE.txt') (Get-Content (Join-Path $root 'NOTICE
 
 # ---- 설치 파일 ----
 $makensis = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
-if (-not $makensis) {
-  $candidate = Join-Path $env:LOCALAPPDATA 'tauri\NSIS\makensis.exe'
-  if (Test-Path $candidate) { $makensis = $candidate }
+foreach ($candidate in @((Join-Path $env:LOCALAPPDATA 'tauri\NSIS\makensis.exe'), (Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'), (Join-Path $env:ProgramFiles 'NSIS\makensis.exe'))) {
+  if (-not $makensis -and (Test-Path $candidate)) { $makensis = $candidate }
 }
 $setup = Join-Path $out "DotLauncher_${version}_x64-setup.exe"
-if ($makensis) {
+if ($PortableOnly) {
+  Write-Output '설치 파일은 건너뜁니다 (-PortableOnly).'
+} elseif ($makensis) {
   & $makensis /V2 "/DVERSION=$version" "/DSRC=$stage" "/DOUTFILE=$setup" (Join-Path $root 'packaging\windows\installer.nsi')
   if ($LASTEXITCODE -ne 0) { throw "makensis 실패 ($LASTEXITCODE)" }
   Write-Output "설치 파일: $setup ($([math]::Round((Get-Item $setup).Length / 1MB, 2)) MB)"

@@ -69,6 +69,10 @@ powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1   # target/
 
 Linux는 Freya가 요구하는 패키지가 필요하다(`.github/workflows/build.yml` 참고). 개발·시험 중에는 `DL_DATA_DIR` 환경 변수로 데이터 폴더를 따로 지정해 실제 사용자 데이터를 건드리지 않는다.
 
+## Code signing policy
+
+Windows 릴리스는 [SignPath Foundation](https://signpath.org)의 무료 오픈소스 서명으로 서명한다(신청 중). 서명 범위·승인자·개인정보 처리: [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)
+
 ## 라이선스
 
 [GNU GPL v3.0 only](LICENSE)에 **7조 추가 조항**([NOTICE](NOTICE))을 더해 배포한다.

@@ -1,0 +1,118 @@
+# Windows release: installer + portable zip, signed through SignPath when it is set up.
+#
+# - Push a tag `v*` (e.g. v0.1.0) → builds, signs (if configured) and makes a DRAFT GitHub
+#   release with the files. Publishing the draft stays a manual step.
+# - Run it by hand (Actions → release → Run workflow) → same build, files as a workflow artifact.
+#
+# Repository settings (Settings → Secrets and variables → Actions):
+#   secrets.DL_MS_CLIENT_ID       Microsoft application ID for official builds (not in the source)
+#   vars.SIGNPATH_ORGANIZATION_ID SignPath organization; signing is skipped while this is empty
+#   vars.SIGNPATH_PROJECT_SLUG    SignPath project (e.g. Doteuu_Launcher)
+#   vars.SIGNPATH_POLICY_SLUG     signing policy (default: release-signing)
+#   secrets.SIGNPATH_API_TOKEN    SignPath API token of a submitter
+# The SignPath artifact configuration to use is in .signpath/artifact-configuration.xml.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write # draft release
+  actions: read # SignPath reads the unsigned artifact
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Tests
+        run: cargo test -p dl-core --locked
+
+      - name: Build (C/C++ runtime linked in, see .cargo/config.toml)
+        env:
+          DL_MS_CLIENT_ID: ${{ secrets.DL_MS_CLIENT_ID }}
+        run: cargo build --release -p dl-app --locked
+
+      - name: NSIS
+        run: choco install nsis --no-progress -y
+
+      - name: Package
+        run: ./scripts/package-windows.ps1
+
+      - name: Version
+        id: version
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          "version=$v" >> $env:GITHUB_OUTPUT
+          if ('${{ github.ref_type }}' -eq 'tag' -and '${{ github.ref_name }}' -ne "v$v") {
+            throw "Tag ${{ github.ref_name }} does not match the version in Cargo.toml ($v)"
+          }
+
+      - name: Files to sign
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        run: |
+          $v = '${{ steps.version.outputs.version }}'
+          New-Item -ItemType Directory -Force dist/unsigned | Out-Null
+          Copy-Item target/release/dot-launcher.exe dist/unsigned/DotLauncher.exe
+          Copy-Item "target/release/bundle/DotLauncher_${v}_x64-setup.exe" dist/unsigned/DotLauncher-setup.exe
+
+      - name: Upload unsigned
+        id: unsigned
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned
+          path: dist/unsigned/*
+
+      - name: Sign (SignPath; approve the request in SignPath)
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          parameters: |
+            version: "${{ steps.version.outputs.version }}"
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: dist/signed
+
+      - name: Repackage with the signed files
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        run: |
+          $v = '${{ steps.version.outputs.version }}'
+          Copy-Item -Force dist/signed/DotLauncher.exe target/release/dot-launcher.exe
+          ./scripts/package-windows.ps1 -PortableOnly
+          Copy-Item -Force dist/signed/DotLauncher-setup.exe "target/release/bundle/DotLauncher_${v}_x64-setup.exe"
+
+      - name: Collect
+        run: |
+          New-Item -ItemType Directory -Force dist/release | Out-Null
+          Copy-Item target/release/bundle/*.exe, target/release/bundle/*.zip dist/release/
+          Get-ChildItem dist/release | ForEach-Object { "{0}  {1:N1} MB  {2}" -f $_.Name, ($_.Length / 1MB), (Get-AuthenticodeSignature $_.FullName).Status }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: DotLauncher-windows
+          path: dist/release/*
+
+      - name: Draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create '${{ github.ref_name }}' (Get-ChildItem dist/release).FullName --draft --generate-notes --notes "Code signing policy: https://github.com/Doteuu-Graphics/Doteuu_Launcher/blob/main/CODE_SIGNING_POLICY.md" --title "Dot Launcher ${{ github.ref_name }}"
