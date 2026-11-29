@@ -187,8 +187,11 @@ impl Component for DistributionField {
                     .color(p.muted),
             )
             .child(
+                // Content::Flex: the field takes what is left, the button keeps its size
                 rect()
+                    .width(Size::fill())
                     .horizontal()
+                    .content(Content::Flex)
                     .cross_align(Alignment::Center)
                     .spacing(10.)
                     .child(
