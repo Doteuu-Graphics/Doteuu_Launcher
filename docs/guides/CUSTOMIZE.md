@@ -48,7 +48,11 @@
 ```
 cargo build --release -p dl-app
 ```
-결과: `target/release/dot-launcher.exe`. 실행 파일 아이콘과 설치 파일은 배포 빌드 단계에서 더해질 예정이에요.
+결과: `target/release/dot-launcher.exe` (다른 PC에서 추가 설치 없이 실행돼요).
+
+설치 파일과 포터블 zip은 이어서 `powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1`로 만들어요(`target/release/bundle/`).
+- 아이콘: `crates/dl-app/assets/dot-launcher.ico`를 내 아이콘으로 바꿔요(파일 정보는 `dot-launcher.rc`).
+- 설치 파일의 이름·설치 폴더: `packaging/windows/installer.nsi` 위쪽의 `APP_NAME`·`APP_NAME_KO`·`APP_KEY`를 `brand.rs`와 같이 바꿔요.
 
 ## 3. 라이선스 (꼭 지켜야 할 것)
 도트 런처는 GPL-3.0과 추가 조항(`NOTICE`)을 따라요. 고친 런처를 다른 사람에게 줄 때는:

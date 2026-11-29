@@ -31,6 +31,8 @@ hex = "0.4"
 bytes = "1"
 pulldown-cmark = { version = "0.13", default-features = false }
 webbrowser = "1"
+# Windows icon and file details in dot-launcher.exe
+embed-resource = "3"
 # Microsoft sign-in (L1-4): the refresh token lives only in the OS credential store
 # (Windows Credential Manager, macOS Keychain, Secret Service on Linux; dbus vendored).
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }

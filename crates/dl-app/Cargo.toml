@@ -12,6 +12,9 @@ repository.workspace = true
 name = "dot-launcher"
 path = "src/main.rs"
 
+[build-dependencies]
+embed-resource.workspace = true
+
 [dependencies]
 dl-core.workspace = true
 freya.workspace = true

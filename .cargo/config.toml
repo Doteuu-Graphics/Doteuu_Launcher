@@ -1,0 +1,8 @@
+# Windows: link the C/C++ runtime into the exe, so dot-launcher.exe runs on a PC without the
+# Visual C++ Redistributable (MSVCP140.dll, VCRUNTIME140.dll). Skia picks its static build
+# (/MT) from this flag too.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

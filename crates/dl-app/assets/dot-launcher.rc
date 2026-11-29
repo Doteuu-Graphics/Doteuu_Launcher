@@ -1,0 +1,31 @@
+// Windows resources for dot-launcher.exe: the app icon and the file details Explorer shows.
+// build.rs fills in VERSION_* (the crate version) and the icon path in a copy of this file.
+#include <winver.h>
+
+1 ICON "dot-launcher.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH, 0
+PRODUCTVERSION VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH, 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "Doteuu"
+      VALUE "FileDescription", "Dot Launcher"
+      VALUE "FileVersion", VERSION_STR
+      VALUE "InternalName", "dot-launcher"
+      VALUE "LegalCopyright", "Copyright (C) 2026 Doteuu. GPL-3.0-only"
+      VALUE "OriginalFilename", "dot-launcher.exe"
+      VALUE "ProductName", "Dot Launcher"
+      VALUE "ProductVersion", VERSION_STR
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

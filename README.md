@@ -56,6 +56,17 @@ cargo run -p dl-app            # 개발 실행
 cargo build --release -p dl-app
 ```
 
+Windows 배포 파일(설치 파일·포터블 zip):
+
+```powershell
+cargo build --release -p dl-app
+powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1   # target/release/bundle/
+```
+
+- `.cargo/config.toml`이 Windows에서 C/C++ 런타임을 exe 안에 넣는다(`+crt-static`). 그래서 Visual C++ 재배포 패키지가 없는 PC에서도 바로 실행된다.
+- 설치 파일은 NSIS(`packaging/windows/installer.nsi`)로 만든다. 현재 사용자에게만 설치하므로 관리자 권한이 필요 없고, 지워도 플레이어 데이터는 남는다.
+- 포터블 zip은 exe 옆에 `portable` 파일이 있어 데이터를 `data\`에 둔다.
+
 Linux는 Freya가 요구하는 패키지가 필요하다(`.github/workflows/build.yml` 참고). 개발·시험 중에는 `DL_DATA_DIR` 환경 변수로 데이터 폴더를 따로 지정해 실제 사용자 데이터를 건드리지 않는다.
 
 ## 라이선스
