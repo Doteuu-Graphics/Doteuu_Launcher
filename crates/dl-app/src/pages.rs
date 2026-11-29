@@ -207,7 +207,7 @@ impl Component for Account {
             p,
             enter,
             "계정",
-            Some("Java 서버에 접속하려면 Microsoft 계정으로 로그인해요. Bedrock은 게임 안의 계정을 그대로 써요."),
+            None,
             rect()
                 .width(Size::fill())
                 .spacing(16.)
@@ -233,7 +233,7 @@ impl Component for Account {
                         .child(
                             label()
                                 .text(if configured {
-                                    "로그인은 시스템 브라우저의 Microsoft 페이지에서 해요. 비밀번호는 런처가 보지 않고, 로그인 정보는 이 PC의 자격 증명 저장소에만 저장돼요."
+                                    "비밀번호는 런처가 보지 않아요. 로그인 정보는 이 PC에만 저장돼요."
                                 } else {
                                     "이 빌드에는 Microsoft 로그인이 설정되지 않았어요 (DL_MS_CLIENT_ID)."
                                 })
@@ -334,8 +334,8 @@ impl Component for SettingsPage {
                 .child(if fixed {
                     card(p)
                         .spacing(4.)
-                        .child(label().text("서버 관리자가 이 런처에 정해 둔 주소를 써요.").color(p.text))
-                        .child(label().text(source.clone()).font_size(12.).color(p.muted))
+                        .child(label().text("관리자가 정해 둔 주소").font_weight(FontWeight::SEMI_BOLD).color(p.text))
+                        .child(label().text(source.clone()).font_size(12.5).color(p.muted))
                         .into_element()
                 } else {
                     crate::widgets::DistributionField { p, state: self.state }.into_element()
@@ -344,7 +344,7 @@ impl Component for SettingsPage {
                 .child(setting_row(
                     p,
                     "테마",
-                    "운영체제 설정을 따르거나 밝게·어둡게 고정해요.",
+                    "",
                     SegmentedButton::new()
                         .child(theme_button(ThemePreference::System, "시스템"))
                         .child(theme_button(ThemePreference::Light, "라이트"))
@@ -353,20 +353,20 @@ impl Component for SettingsPage {
                 .child(setting_row(
                     p,
                     "애니메이션 줄이기",
-                    "화면 전환 같은 움직임을 끄고 바로 바꿔요.",
+                    "",
                     toggle(current.reduce_motion, |s, v| s.reduce_motion = v),
                 ))
                 .child(setting_row(
                     p,
                     "움직이는 배경",
-                    "홈 화면 배경이 커서를 따라 움직여요(배경 화면은 다음 단계에서 넣어요). 게임 중에는 늘 멈춰요.",
+                    "홈 배경이 커서를 따라 움직여요",
                     toggle(current.parallax_background, |s, v| s.parallax_background = v),
                 ))
                 .child(section_title(p, "게임"))
                 .child(setting_row(
                     p,
                     "게임 메모리",
-                    "Java 게임이 쓸 최대 메모리예요. 모드가 많은 서버는 늘리고, PC 메모리의 절반을 넘기지 마세요.",
+                    "모드가 많으면 늘려요 (PC 메모리의 절반까지)",
                     SegmentedButton::new().children(dl_core::settings::GAME_MEMORY_CHOICES.into_iter().map(move |mb| {
                         ButtonSegment::new()
                             .selected(current.game_memory_mb == mb)
@@ -378,35 +378,39 @@ impl Component for SettingsPage {
                 .child(setting_row(
                     p,
                     "게임 중 런처 숨기기",
-                    "게임이 실행되면 런처 창을 숨겨 자원을 아껴요.",
+                    "",
                     toggle(current.hide_while_playing, |s, v| s.hide_while_playing = v),
                 ))
                 .child(section_title(p, "정보"))
                 .child(
                     card(p)
-                        .spacing(6.)
-                        .child(info_line(p, "서버 목록", source))
-                        .child(info_line(p, "데이터 폴더", dirs.root().display().to_string()))
-                        .child(info_line(p, "설정 파일", boot().store.path().display().to_string()))
-                        .child(info_line(p, "버전", env!("CARGO_PKG_VERSION").to_owned()))
+                        .spacing(8.)
+                        .child(info_line(p, "버전", format!("{} · 화면 {:.0}%", env!("CARGO_PKG_VERSION"), scale * 100.)))
+                        .child(info_line(p, "데이터 폴더", dirs.root().display().to_string())),
+                )
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .spacing(3.)
+                        .padding(Gaps::new(6., 4., 0., 4.))
                         // GPL-3.0 Appropriate Legal Notices + section 7(b) attribution (NOTICE)
-                        .child(info_line(p, "만든 곳", dl_core::brand::ATTRIBUTION.to_owned()))
-                        .child(info_line(
-                            p,
-                            "라이선스",
-                            "Copyright (C) 2026 Doteuu. GNU GPL v3.0 (추가 조항 포함) — 보증 없음. \
-                             소스와 라이선스 전문: github.com/Doteuu-Graphics/Doteuu_Launcher"
-                                .to_owned(),
-                        ))
-                        .child(info_line(p, "화면 배율", format!("{:.0}%", scale * 100.)))
+                        .child(label().text(dl_core::brand::ATTRIBUTION).font_size(12.).color(p.muted))
+                        .child(
+                            label()
+                                .text(
+                                    "Copyright (C) 2026 Doteuu · GNU GPL v3.0 (추가 조항 포함), 보증 없음 · \
+                                     github.com/Doteuu-Graphics/Doteuu_Launcher",
+                                )
+                                .font_size(12.)
+                                .color(p.muted),
+                        )
                         // Minecraft 이용 가이드라인: 공식 제품이나 Mojang·Microsoft와 관련된 것처럼 보이지 않게 한다
-                        .child(info_line(
-                            p,
-                            "안내",
-                            "Minecraft 공식 제품이 아니며, Mojang·Microsoft가 승인하거나 관련된 제품이 아닙니다. \
-                             (NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.)"
-                                .to_owned(),
-                        )),
+                        .child(
+                            label()
+                                .text("NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.")
+                                .font_size(12.)
+                                .color(p.muted),
+                        ),
                 ),
         )
     }

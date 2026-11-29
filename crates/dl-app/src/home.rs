@@ -1,8 +1,6 @@
 //! Home: the chosen server over its banner (name, status, MOTD, play), the notice cards
 //! along the bottom, a notice opened over the banner, and the server picker popup.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use bytes::Bytes;
 use dl_core::{
     distribution::{Edition, Server},
@@ -148,18 +146,7 @@ impl Component for Home {
         let notices = state.notices.read().clone();
         let open = state.open_notice.read().is_some();
 
-        let mut note = format!(
-            "{} · {}",
-            loaded
-                .distribution
-                .name
-                .clone()
-                .unwrap_or(loaded.distribution.id.clone()),
-            ago(loaded.fetched_at)
-        );
-        if loaded.stale_because.is_some() {
-            note.push_str(" · 인터넷 연결이 안 돼 저장해 둔 목록이에요");
-        }
+        let offline = loaded.stale_because.is_some();
 
         rect()
             .width(Size::fill())
@@ -190,7 +177,7 @@ impl Component for Home {
                     })
                     .into_element()
             })
-            .child(notice_strip(p, state, notices, note, reload))
+            .child(notice_strip(p, state, notices, offline, reload))
             .into_element()
     }
 }
@@ -245,7 +232,6 @@ impl Component for Hero {
         let state = self.state;
         let server = &self.server;
         let mut name_hover = use_state(|| false);
-        let channel = &server.channels[server.default_channel];
         let mut picker = state.picker_open;
         let bedrock_elsewhere = server.edition == Edition::Bedrock && !cfg!(target_os = "windows");
 
@@ -293,18 +279,18 @@ impl Component for Hero {
                             .child(server_icon(p, &server.id, &server.name, state.icons.read().get(&server.id).cloned(), 56.))
                             .child(label().text(server.name.clone()).font_size(52.).font_weight(FontWeight::BOLD).color(p.text))
                             .child(label().text("⌄").font_size(30.).color(p.muted).margin(Gaps::new(0., 0., 14., 0.))),
-                    )
-                    .child(GlassButton { p, text: "서버 선택", on_press: EventHandler::new(move |_| picker.set(true)) }),
+                    ),
             )
             // live status + MOTD
             .child(
+                // pressing the status line pings the server again
                 rect()
                     .horizontal()
                     .cross_align(Alignment::Center)
                     .spacing(8.)
+                    .on_press(refresh)
                     .child(rect().width(Size::px(9.)).height(Size::px(9.)).corner_radius(5.).background(dot))
-                    .child(label().text(status_text).font_size(13.5).color(p.text))
-                    .child(GlassButton { p, text: "새로 고침", on_press: EventHandler::new(refresh) }),
+                    .child(label().text(status_text).font_size(13.5).color(p.text)),
             )
             .children(motd.into_iter().take(2).map(|line| label().text(line).font_size(15.).color(p.text).max_lines(1)))
             .child(
@@ -312,7 +298,6 @@ impl Component for Hero {
                     .horizontal()
                     .spacing(8.)
                     .child(chip(p, server.edition.label(), true))
-                    .child(chip(p, channel.name.clone(), false))
                     .child(chip(p, server.address(), false)),
             )
             .children(
@@ -359,7 +344,7 @@ impl Component for Hero {
                     .spacing(14.)
                     .margin(Gaps::new(6., 0., 0., 0.))
                     .child(PrimaryButton { p, text: "플레이", enabled: false, on_press: EventHandler::new(|_| {}) })
-                    .child(label().text("Bedrock 실행은 다음 단계(L4)에서 만들어요.").font_size(12.5).color(p.muted))
+                    .child(label().text("Bedrock 실행은 곧 지원돼요").font_size(12.5).color(p.muted))
                     .into_element()
             })
     }
@@ -371,7 +356,7 @@ fn play_area(p: Palette, state: AppState, server: Server) -> Element {
     let busy = current.busy();
     let cancel = state.play_cancel.read().clone();
     let status = match &current {
-        PlayState::Idle => label().text("처음에는 게임 파일(약 1GB)을 받아요. 다음부터는 바뀐 것만 확인해요.").font_size(12.5).color(p.muted),
+        PlayState::Idle => label().text("").font_size(12.5).color(p.muted),
         PlayState::Checking => label().text("게임 파일을 확인하는 중…").font_size(12.5).color(p.text),
         PlayState::Downloading { done, total } => label()
             .text(format!(
@@ -443,13 +428,7 @@ fn play_area(p: Palette, state: AppState, server: Server) -> Element {
         .spacing(8.)
         .margin(Gaps::new(6., 0., 0., 0.))
         .child(play_row(p, state, server, busy, cancel, status, allow_hosts, on_play))
-        .children(group_row.map(|row| {
-            rect()
-                .spacing(4.)
-                .child(row)
-                .child(label().text("바꾸면 다음 플레이 때 적용돼요.").font_size(12.).color(p.muted))
-                .into_element()
-        }))
+        .children(group_row)
         .into_element()
 }
 
@@ -503,7 +482,7 @@ fn notice_strip(
     p: Palette,
     state: AppState,
     notices: Notices,
-    note: String,
+    offline: bool,
     reload: EventHandler<()>,
 ) -> impl IntoElement {
     let open_id = state.open_notice.read().as_ref().map(|o| o.notice.id.clone());
@@ -540,7 +519,13 @@ fn notice_strip(
                 )
                 .child(
                     label()
-                        .text(status.map_or(format!("  ·  {note}"), |s| format!("  ·  {s}  ·  {note}")))
+                        // only what needs attention: loading, a failure or an old copy
+                        .text(
+                            status
+                                .or(offline.then(|| "인터넷 연결이 안 돼 저장해 둔 목록이에요".to_owned()))
+                                .map(|s| format!("  ·  {s}"))
+                                .unwrap_or_default(),
+                        )
                         .font_size(12.)
                         .color(p.muted)
                         .width(Size::flex(1.))
@@ -812,7 +797,6 @@ impl Component for PickerRow {
                             )
                             .child(chip(p, s.edition.label(), s.edition == Edition::Java)),
                     )
-                    .child(label().text(s.address()).font_size(12.).color(p.muted))
                     .children(
                         s.description
                             .clone()
@@ -833,19 +817,6 @@ impl Component for PickerRow {
                     )
                     .child(label().text(status).font_size(12.5).color(p.text)),
             )
-    }
-}
-
-fn ago(fetched_at: u64) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(fetched_at);
-    match now.saturating_sub(fetched_at) {
-        0..60 => "방금 받음".into(),
-        s @ 60..3600 => format!("{}분 전에 받음", s / 60),
-        s @ 3600..86400 => format!("{}시간 전에 받음", s / 3600),
-        s => format!("{}일 전에 받음", s / 86400),
     }
 }
 

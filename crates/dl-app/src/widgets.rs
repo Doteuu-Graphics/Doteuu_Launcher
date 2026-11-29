@@ -65,7 +65,7 @@ pub fn section_title(p: Palette, text: &'static str) -> impl IntoElement {
         .font_size(13.)
         .font_weight(FontWeight::SEMI_BOLD)
         .color(p.muted)
-        .margin(Gaps::new(8., 0., 0., 2.))
+        .margin(Gaps::new(14., 0., 2., 2.))
 }
 
 pub fn chip(p: Palette, text: impl Into<String>, key: bool) -> impl IntoElement {
@@ -96,13 +96,14 @@ pub fn setting_row(
         .spacing(16.)
         .corner_radius(14.)
         .background(p.surface)
-        .padding(Gaps::new_symmetric(14., 18.))
+        .min_height(Size::px(58.))
+        .padding(Gaps::new_symmetric(12., 18.))
         .child(
             rect()
                 .width(Size::flex(1.))
                 .spacing(2.)
                 .child(label().text(title).font_weight(FontWeight::SEMI_BOLD).color(p.text))
-                .child(label().text(description).font_size(12.5).color(p.muted)),
+                .children((!description.is_empty()).then(|| label().text(description).font_size(12.5).color(p.muted))),
         )
         .child(control)
 }
@@ -178,14 +179,8 @@ impl Component for DistributionField {
             crate::app::reload_servers(state);
         };
         card(p)
-            .spacing(8.)
-            .child(label().text("서버 목록 주소").font_weight(FontWeight::SEMI_BOLD).color(p.text))
-            .child(
-                label()
-                    .text("서버 관리자에게 받은 distribution.json 주소를 넣으면 그 서버들이 홈에 보여요.")
-                    .font_size(12.5)
-                    .color(p.muted),
-            )
+            .spacing(10.)
+            .child(label().text("서버 관리자에게 받은 주소를 넣어 주세요").font_weight(FontWeight::SEMI_BOLD).color(p.text))
             .child(
                 // Content::Flex: the field takes what is left, the button keeps its size
                 rect()
