@@ -1,87 +1,200 @@
-# Dot Launcher
+# 도트 런처 (Dot Launcher)
 
-**dot.** 생태계의 플레이어용 마인크래프트 **서버 런처** — 서버 관리자가 정해 둔 서버 목록에서 골라, 그 서버가 정한 모드·설정을 자동으로 맞추고 접속한다. Java 서버와 Bedrock 서버를 한 화면에서 다룬다.
+플레이어를 위한 마인크래프트 **서버 전용 런처**예요.
+서버 관리자가 알려 준 주소를 한 줄 넣으면, 그 서버에 필요한 **모드·설정·리소스팩을 자동으로 맞추고** 게임을 켜서 **바로 접속**시켜 줘요.
 
-- 상태: 개발 초기 — 서버 목록·공지·Microsoft 로그인, Java 게임 준비(Mojang 공식 파일·자바 런타임)와 실행(선택한 서버로 바로 접속). Minecraft 로그인 승인 대기 중이라 실제 실행은 승인 뒤 확인한다. 서버가 정한 모드·설정 동기화와 Fabric 설치(L3)까지 된다. Bedrock(L4)은 아직 없다.
-- 플랫폼 목표: Windows x64 · macOS (Intel, Apple Silicon) · Linux x86_64
-- 기술: Rust, UI는 [Freya](https://freyaui.dev) (Skia로 직접 그림, 웹뷰 없음)
-- 생태계 원칙과 연동 계약: Doteuu Core의 `docs/ECOSYSTEM.md`, 배포 명세 `docs/specs/MANIFEST_V1.md` (Core 저장소는 공개 준비 중)
-- Microsoft 로그인 준비(앱 등록·승인 신청)와 로그인 설계: [docs/guides/MICROSOFT_LOGIN_SETUP.md](docs/guides/MICROSOFT_LOGIN_SETUP.md)
+> 현재 상태: **개발 중 · 첫 정식 릴리스 준비 중** (Windows · Java 에디션).
+> 서버 목록·공지·Microsoft 로그인, 게임 파일 받기, Fabric 설치, 서버의 모드·설정 맞추기, 실행 후 바로 접속까지 동작해요. Bedrock 실행은 아직 없어요.
 
-## 구조
+## 이런 걸 할 수 있어요
+- **서버 목록**: 서버 이름·아이콘·배경 슬라이드·실시간 상태(접속 인원·지연), 그리고 *Java Only / Bedrock Only / Java & Bedrock* 배지.
+- **자동 준비**: Mojang 공식 서버에서 게임·라이브러리·자바 런타임을 받고, 서버가 정한 모드·설정을 받아 **크기와 해시를 모두 확인**한 뒤 넣어요. 내가 직접 넣은 모드는 지우지 않고 보관 폴더로 옮겨요.
+- **공지**: 오른쪽에 최신 공지가 썸네일 카드로 보이고, 누르면 펼쳐서 읽어요. 켜 둔 동안 새 공지를 알아서 다시 읽어요.
+- **선택 설치**: 서버가 허락한 묶음(예: 쉐이더)을 켜고 끌 수 있어요.
+- **안전**: 로그인 정보는 Windows 자격 증명 관리자에만 저장하고, 처음 보는 다운로드 주소는 플레이어에게 먼저 물어봐요.
+
+---
+
+## 1. 플레이어: 설치하고 플레이하기 (Step by Step)
+
+1. [Releases](https://github.com/Doteuu-Graphics/Doteuu_Launcher/releases)에서 받아요. (첫 정식 릴리스 전에는 비어 있을 수 있어요.)
+   - `DotLauncher_<버전>_x64-setup.exe` — 설치형(관리자 권한 필요 없음, 바탕 화면·시작 메뉴 바로 가기)
+   - `DotLauncher_<버전>_x64_portable.zip` — 압축을 풀고 `DotLauncher.exe` 실행(데이터는 그 폴더의 `data\`)
+2. "Windows의 PC 보호" 창이 뜨면 **추가 정보 → 실행**(코드 서명 준비 중이라 그래요). 다른 프로그램을 더 설치할 필요는 없어요.
+3. 처음 화면에 **서버 관리자에게 받은 주소**를 붙여 넣고 **불러오기**.
+   예: `https://example.github.io/our-server/distribution.json`
+4. 오른쪽 위 **로그인 → Microsoft로 로그인**. 브라우저에서 로그인하면 자동으로 이어져요. (Minecraft: Java Edition을 가진 계정이어야 해요.)
+5. 홈에서 **플레이**. 처음에는 게임 파일(약 1GB)을 받느라 시간이 걸려요. 다른 서버로 바꾸려면 플레이 옆 **서버 선택**.
+6. 처음 보는 다운로드 주소가 있으면 허락할지 물어봐요. 서버 관리자가 알려 준 곳이면 **허용하고 계속**.
+
+> 런처를 지워도 게임 파일·설정은 남아요: 설치형은 `%APPDATA%\Doteuu\Dot Launcher\data`, 포터블은 폴더 안 `data\`.
+
+---
+
+## 2. 서버 관리자: 내 서버에 쓰기
+
+대부분은 **런처를 고칠 필요가 없어요.** 아래에서 맞는 방법을 고르세요.
+
+| 방법 | 빌드 | 플레이어가 할 일 | 이럴 때 |
+| --- | --- | --- | --- |
+| **A. 주소만 알려 주기** (추천) | 필요 없음 | 공식 런처에 주소 한 줄 붙여 넣기 | 거의 모든 경우 |
+| **B. 주소가 들어간 런처 묶어 주기** | 필요 없음 | 받은 zip을 풀어 실행만 | 주소 넣는 것도 귀찮게 하고 싶지 않을 때 |
+| **C. 내 이름·로고로 바꾼 런처 만들기** | 필요함 | 내 런처를 받아 실행 | 우리 서버 전용 런처를 따로 배포하고 싶을 때 |
+
+### A. 주소만 알려 주기
+1. [도트 퍼블리셔](https://github.com/Doteuu-Graphics/Doteuu_Publisher)로 서버를 만들고 **게시**하면 `https://…/distribution.json` 주소가 나와요.
+2. 플레이어에게 공식 도트 런처와 이 주소를 알려 주세요. 끝!
+3. 강조색은 빌드 없이 바꿀 수 있어요: `distribution.json`의 `branding.accentColor` (예: `"#3A6EA5"`). 배경과 대비가 충분할 때만 쓰여요.
+
+### B. 주소가 들어간 런처 묶어 주기 (`launcher.json`)
+1. 공식 **포터블 zip**을 받아 압축을 풀어요.
+2. 같은 폴더(`DotLauncher.exe` 옆)에 메모장으로 `launcher.json` 파일을 만들고 이렇게 적어요.
+   ```json
+   { "distribution": "https://example.github.io/our-server/distribution.json" }
+   ```
+3. 폴더를 다시 zip으로 묶어 플레이어에게 나눠 줘요. 이 런처는 처음부터 그 서버 목록을 보여 주고, 플레이어가 주소를 바꿀 수 없어요.
+
+> 서버 목록 주소와 그 안의 접속 주소는 런처를 가진 사람이면 누구나 볼 수 있어요(비밀이 아니에요). 접속 주소에는 집 IP 대신 도메인을 쓰세요.
+
+### C. 내 이름·로고로 바꾼 런처 만들기 (Step by Step)
+
+코딩을 몰라도 **GitHub 웹 화면만으로** 할 수 있게 정리했어요. 고칠 파일은 몇 개뿐이고, 빌드는 GitHub가 대신 해 줘요.
+
+#### C-0. 먼저 알아 둘 것
+- **Microsoft 로그인 승인이 가장 큰 관문이에요.** 내 런처로 마인크래프트에 로그인하려면, 내가 등록한 Microsoft 앱 ID가 Mojang의 승인을 받아야 해요(며칠~몇 주). 승인 전에는 로그인이 안 돼요 → [MICROSOFT_LOGIN_SETUP.md](docs/guides/MICROSOFT_LOGIN_SETUP.md). 승인을 기다리기 어렵다면 A·B 방법을 쓰세요.
+- **라이선스를 지켜야 해요**(맨 아래 체크리스트). 특히 다른 이름을 쓰고, `Powered by Dot. Launcher & Dot. Core` 문구는 남겨야 해요.
+
+#### C-1. 내 GitHub에 복사하기 (Fork)
+1. <https://github.com> 계정으로 로그인해요.
+2. 이 저장소 오른쪽 위 **Fork → Create fork**. 이제 `https://github.com/<내 계정>/Doteuu_Launcher`가 생겨요.
+3. 내 저장소의 **Actions** 탭 → **I understand my workflows, go ahead and enable them**을 눌러 자동 빌드를 켜요.
+
+#### C-2. 이름·색 바꾸기 — `crates/dl-core/src/brand.rs`
+내 저장소에서 파일을 열고 오른쪽 위 ✏️(Edit)를 눌러 고친 뒤 **Commit changes**. 따옴표 `"` 안의 글자만 바꾸면 돼요.
+
+| 줄 | 뜻 | 예시 |
+| --- | --- | --- |
+| `NAME` | 창 제목·정보 화면 이름(영문) | `"Our Server Launcher"` |
+| `NAME_KO` | 한국어 이름 | `"우리 서버 런처"` |
+| `DATA_ORG`, `DATA_NAME` | 데이터 폴더·로그인 저장 이름. 공식 런처와 섞이지 않게 **꼭 바꾸세요** (배포한 뒤 바꾸면 플레이어가 다시 로그인해야 해요) | `"OurServer"`, `"Our Launcher"` |
+| `USER_AGENT` | 다운로드할 때 알리는 이름(영문·숫자·`-`) | `concat!("OurLauncher/", env!("CARGO_PKG_VERSION"))` |
+| `ACCENT_LIGHT`, `ACCENT_DARK` | 강조색 (빨강, 초록, 파랑 — 0~255). 밝은 테마용·어두운 테마용 | `(58, 110, 165)`, `(120, 170, 220)` |
+| `ATTRIBUTION` | ⚠️ **바꾸거나 지우면 안 돼요** (라이선스 조건) | 그대로 |
+
+#### C-3. 왼쪽 위 로고 — `crates/dl-core/assets/wordmark.svg`
+- 가로로 긴 SVG 그림 한 장이에요. Inkscape·Figma·Illustrator 등에서 만든 SVG로 통째로 바꾸세요.
+- **글자는 `fill="currentColor"`** 로 두면 밝은·어두운 테마에 맞게 글자색이 바뀌어요.
+- 강조색으로 칠하고 싶은 부분은 `fill="#ACCENT"`로 두면 C-2의 강조색으로 바뀌어요.
+- 맨 위 `<svg … viewBox="…">`의 가로·세로 비율대로 크기가 정해져요(높이 26픽셀 기준).
+- 글꼴에 의존하지 않도록 글자는 **윤곽선(패스)으로 변환**해 두세요.
+
+#### C-4. 실행 파일·설치 파일 아이콘 — `crates/dl-app/assets/dot-launcher.ico`
+- 256×256 정사각형 PNG를 만들고, 이미지 편집기나 변환 도구로 `.ico`(16·32·48·256 크기 포함)로 저장해 같은 이름으로 바꿔 넣어요.
+- 같은 폴더 `dot-launcher.rc`의 `CompanyName`·`FileDescription`·`ProductName`도 내 이름으로 바꿔요(파일 속성에 보이는 정보).
+
+#### C-5. 설치 파일 이름 — `packaging/windows/installer.nsi`
+위쪽 몇 줄만 바꿔요.
+```nsis
+!define APP_NAME "Our Server Launcher"      ; 설치 폴더 이름(영문)
+!define APP_NAME_KO "우리 서버 런처"          ; 바로 가기·설치 화면 이름
+!define APP_PUBLISHER "OurServer"           ; 게시자
+!define APP_KEY "OurServerLauncher"         ; 제거 목록 키(영문, 공백 없이)
+```
+같은 파일의 `URLInfoAbout` 줄도 내 저장소 주소로 바꿔요.
+
+#### C-6. 비밀값·설정 넣기 (GitHub 설정 화면)
+내 저장소 **Settings → Secrets and variables → Actions**.
+
+| 탭 | 이름 | 값 |
+| --- | --- | --- |
+| **Secrets** → New repository secret | `DL_MS_CLIENT_ID` | C-0에서 등록·승인받은 Microsoft 앱(클라이언트) ID |
+| **Variables** → New repository variable | `DL_DISTRIBUTION_URL` | (선택) 이 런처가 늘 보여 줄 서버 목록 주소. 넣으면 플레이어가 바꿀 수 없어요 |
+
+> 이 값들은 소스 파일에 직접 적지 마세요. 공개 저장소에 남아요.
+
+#### C-7. 빌드해서 받기
+1. 내 저장소 **Actions → release → Run workflow → Run workflow**.
+2. 10~15분 뒤 초록색 ✅가 되면 그 실행을 눌러 아래쪽 **Artifacts**에서 `DotLauncher-windows`를 받아요. 안에 설치 파일과 포터블 zip이 있어요.
+3. 정식으로 나눠 줄 때는 `Cargo.toml`의 `version`을 올려 커밋한 뒤, **Releases → Draft a new release**에서 **Choose a tag**에 `v`+버전(예: `v0.1.1`)을 새로 만들어 **Publish release**를 눌러요. 10~15분 뒤 GitHub가 빌드한 설치 파일과 포터블 zip이 그 릴리스에 붙어요(태그와 버전이 다르면 빌드가 멈춰요).
+4. 내 런처는 코드 서명이 없어서 Windows 경고가 떠요. 서명은 각자 준비해야 해요(공식 런처의 서명은 포크에 쓰이지 않아요).
+
+#### C-8. 원본이 업데이트되면
+내 저장소 첫 화면의 **Sync fork → Update branch**로 원본의 새 기능을 가져와요. 내가 고친 줄과 겹치면 GitHub가 알려 줘요.
+
+#### C-9. (선택) 내 PC에서 빌드하기
+GitHub Actions 대신 내 PC에서 빌드하고 싶을 때만.
+
+1. 설치: [Git](https://git-scm.com) · [Rust](https://rustup.rs) · [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)("C++를 사용한 데스크톱 개발" 선택) · 설치 파일까지 만들려면 [NSIS](https://nsis.sourceforge.io)
+2. 받기:
+   ```powershell
+   git clone https://github.com/<내 계정>/Doteuu_Launcher.git
+   cd Doteuu_Launcher
+   ```
+3. `.env.example`을 `.env`로 복사해 `DL_MS_CLIENT_ID=`(필수)와 `DL_DISTRIBUTION_URL=`(선택)을 채워요. `.env`는 커밋되지 않아요.
+4. 빌드와 포장:
+   ```powershell
+   cargo build --release -p dl-app
+   powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1
+   ```
+5. 결과는 `target/release/bundle/`(설치 파일·포터블 zip). Visual C++ 런타임이 exe 안에 들어가서 다른 PC에서도 바로 실행돼요.
+
+#### C-10. 라이선스 체크리스트 (꼭 확인)
+- [ ] 프로그램 이름을 바꿨고, 도트 런처의 **수정판**이라고 README 등에 밝혔다.
+- [ ] 정보 화면과 README에 **`Powered by Dot. Launcher & Dot. Core`** 가 그대로 있다.
+- [ ] 받은 사람이 내가 고친 **소스 코드**를 얻을 수 있다(포크 저장소를 공개로 두면 돼요).
+- [ ] "dot.", "Doteuu" 이름·로고를 내 런처의 이름이나 로고로 쓰지 않았다.
+- [ ] Minecraft 공식 제품이 아니라는 안내를 지우지 않았다.
+
+자세한 조건: [LICENSE](LICENSE) · [NOTICE](NOTICE) · [docs/guides/CUSTOMIZE.md](docs/guides/CUSTOMIZE.md)
+
+---
+
+## 3. 도트 제품군은 어떻게 함께 동작하나요?
+
+```mermaid
+flowchart LR
+  P["도트 퍼블리셔<br/>모드·설정·공지 정하기"] -->|"게시 (GitHub)"| D[("distribution.json<br/>+ 플레이어용 명세 · 공지")]
+  D -->|"서버 목록 주소"| L["도트 런처<br/>(여기)"]
+  D -->|"배포 연결"| E["도트 서버 엔진<br/>서버에 플러그인·설정 적용"]
+  L -->|"게임 실행 + 바로 접속"| S(("마인크래프트 서버"))
+  E -->|"서버 구동"| S
+```
+
+1. 서버 관리자가 **도트 퍼블리셔**에서 서버마다 모드·설정·공지를 정하고 게시해요.
+2. **도트 서버 엔진**은 같은 배포에서 서버용 플러그인·설정을 받아 서버를 맞춰요.
+3. **도트 런처**는 서버 목록과 플레이어용 모드·설정을 받아 플레이어 PC를 서버와 똑같이 맞추고, 그 서버로 바로 접속시켜요.
+4. 서버를 바꾸면(모드 추가 등) 관리자는 다시 게시만 하면 되고, 플레이어는 다음 플레이 때 자동으로 맞춰져요.
+5. 파일 형식은 [Doteuu Core](https://github.com/Doteuu-Graphics/Doteuu_Core)에 공개돼 있어요. 퍼블리셔 없이 직접 만든 `distribution.json`도 읽어요.
+
+---
+
+## 개발자용
 
 | 경로 | 내용 |
 | --- | --- |
-| `crates/dl-core` | 설정·데이터 폴더 등 UI와 무관한 로직 (테스트 가능) |
-| `crates/dl-app` | 데스크톱 앱 (Freya UI) — 실행 파일 `dot-launcher` |
-| `spikes/` | UI 스택 비교용 임시 시제품 (곧 삭제) |
+| `crates/dl-core` | UI와 무관한 로직(서버 목록·로그인·게임 파일·동기화·공지), 테스트 |
+| `crates/dl-app` | 데스크톱 앱 (UI: [Freya](https://freyaui.dev), Skia로 직접 그림, 웹뷰 없음) |
 
-## 서버 목록 지정
-
-**고치지 않고 그대로 써도 돼요.** 공식 런처의 설정(또는 처음 화면)에 서버 관리자에게 받은 `distribution.json`(Core 배포 명세 v1) 주소를 한 줄 넣으면 그 서버들이 보여요. 내 서버용으로 이름·색을 바꿔 빌드하는 방법은 [docs/guides/CUSTOMIZE.md](docs/guides/CUSTOMIZE.md). 찾는 순서:
-
-1. 환경 변수 `DL_DISTRIBUTION` — 개발·시험용 (https 주소 또는 로컬 파일, 예: `dev/distribution.json`)
-2. 실행 파일 옆 `launcher.json` — `{ "distribution": "https://example.com/distribution.json" }` (관리자가 함께 배포)
-3. 빌드할 때 넣은 `DL_DISTRIBUTION_URL` (`.env`, 관리자의 자체 빌드)
-4. 플레이어가 설정에 넣은 주소 — 위 셋이 모두 없을 때만 (있으면 설정에서 바꿀 수 없게 보인다)
-
-마지막으로 받은 목록은 데이터 폴더에 저장해 두고, 인터넷이 안 되면 그 목록을 보여 준다.
-
-## 개발용으로 실행해 보기 (Windows)
-
-```powershell
-pwsh -File dev/run-dev.ps1 -Build
-```
-
-개발용 서버 목록(`dev/distribution.json`), 시험용 공지(`dev/notices/`), 상태 응답 시험 서버(`dev/fake_status.py`, Python 필요)로 실행한다. 런처 데이터는 임시 폴더에만 쓴다.
-
-## 게임 파일 (Java)
-
-- 서버의 `client-manifest.json`에 적힌 Minecraft 버전을 Mojang 공식 주소에서만 받고, Mojang이 알려 주는 SHA-1로 모두 검사한다: 버전 정보, 클라이언트, 라이브러리(이 OS에 맞는 것), 에셋, 로그 설정, 그 버전이 요구하는 **Mojang 자바 런타임**.
-- 받은 파일은 데이터 폴더의 `game/`에 두고 서버끼리 함께 쓴다. 서버마다 게임 폴더는 `instances/<서버 id>/`(세이브·옵션·로그)이다.
-- 실행할 때 선택한 서버 주소로 바로 접속한다(`--quickPlayMultiplayer`). 로그인과 정품 확인 없이는 실행하지 않는다.
-
-## 서버의 모드·설정 (L3)
-
-- 서버 채널의 `client-manifest.json`(Core 명세 v1)을 따른다. 경로 규칙을 모두 검사하고, 파일은 적힌 받을 곳에서 순서대로 받아 크기와 `sha256`/`sha512`를 확인한다(해시로 캐시).
-- `enforce` 파일은 늘 같게 맞추고, `initial` 파일(예: `options.txt`)은 없을 때만 놓는다. 선택 묶음은 기본값을 따른다.
-- 명세에서 빠진 파일과 `managedDirectories`(보통 `mods`)의 다른 파일은 **지우지 않고** 게임 폴더의 `.dot/removed/<시각>/`로 옮긴다. `saves`·`screenshots`·`logs`·`crash-reports`·`servers.dat`와 명세의 보호 경로는 건드리지 않는다.
-- `loader: fabric`이면 Fabric 공식 메타·메이븐에서 로더와 라이브러리를 받아(SHA-1·크기 검사) 바닐라 실행 정보에 합친다.
-
-## 빌드
-
-```sh
-cargo test -p dl-core
-cargo run -p dl-app            # 개발 실행
-cargo build --release -p dl-app
-```
-
-Windows 배포 파일(설치 파일·포터블 zip):
-
-```powershell
-cargo build --release -p dl-app
-powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1   # target/release/bundle/
-```
-
-- `.cargo/config.toml`이 Windows에서 C/C++ 런타임을 exe 안에 넣는다(`+crt-static`). 그래서 Visual C++ 재배포 패키지가 없는 PC에서도 바로 실행된다.
-- 설치 파일은 NSIS(`packaging/windows/installer.nsi`)로 만든다. 현재 사용자에게만 설치하므로 관리자 권한이 필요 없고, 지워도 플레이어 데이터는 남는다.
-- 포터블 zip은 exe 옆에 `portable` 파일이 있어 데이터를 `data\`에 둔다.
-
-Linux는 Freya가 요구하는 패키지가 필요하다(`.github/workflows/build.yml` 참고). 개발·시험 중에는 `DL_DATA_DIR` 환경 변수로 데이터 폴더를 따로 지정해 실제 사용자 데이터를 건드리지 않는다.
+- 테스트·개발 실행: `cargo test -p dl-core` · `cargo run -p dl-app` · 개발용 서버 목록으로 실행 `pwsh -File dev/run-dev.ps1 -Build`
+- 시험 중에는 `DL_DATA_DIR`로 임시 데이터 폴더를 지정해 실제 데이터를 건드리지 마세요.
+- **서버 목록을 찾는 순서**: ① 환경 변수 `DL_DISTRIBUTION`(개발용) ② exe 옆 `launcher.json` ③ 빌드 때 넣은 `DL_DISTRIBUTION_URL` ④ 플레이어가 설정에 넣은 주소. 마지막으로 받은 목록은 저장해 두고 오프라인일 때 보여 줘요.
+- **게임 파일**: Mojang 공식 주소에서만 받고 SHA-1로 모두 검사해요. 공용 파일은 `game/`, 서버별 게임 폴더는 `instances/<서버 id>/`.
+- **서버의 모드·설정**: `client-manifest.json`(Core 명세 v1)대로 받아 크기와 `sha256`/`sha512`를 확인해요. `enforce`는 늘 맞추고 `initial`은 없을 때만 놓아요. 빠진 파일은 지우지 않고 `.dot/removed/<시각>/`로 옮기고, `saves`·`screenshots`·`servers.dat` 등은 건드리지 않아요.
+- 릴리스: `v*` 태그 → GitHub Actions(`.github/workflows/release.yml`)가 설치 파일·포터블 zip을 만들어 초안 릴리스에 올려요.
 
 ## Code signing policy
 
-Windows 릴리스는 [SignPath Foundation](https://signpath.org)의 무료 오픈소스 서명으로 서명한다(신청 중). 서명 범위·승인자·개인정보 처리: [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)
+Windows 릴리스는 [SignPath Foundation](https://signpath.org)의 무료 오픈소스 서명으로 서명해요(신청 중). 서명 범위·승인자·개인정보 처리: [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)
 
 ## 라이선스
 
-[GNU GPL v3.0 only](LICENSE)에 **7조 추가 조항**([NOTICE](NOTICE))을 더해 배포한다.
+[GNU GPL v3.0 only](LICENSE)에 **7조 추가 조항**([NOTICE](NOTICE))을 더해 배포해요.
 
-- 이 코드를 고치거나 바탕으로 만든 프로그램을 배포하면 그 프로그램도 GPL-3.0으로 소스를 공개해야 한다.
-- **"Powered by Dot. Launcher & Dot. Core"** 문구를 프로그램의 정보(About) 화면과 README에 그대로 남겨야 한다 (7조 b).
-- 수정판은 다른 이름을 쓰고 Dot Launcher의 수정판임을 밝혀야 하며, 공식 Doteuu 배포처럼 보이게 하면 안 된다 (7조 c).
-- "dot.", "Dot Launcher", "Dot. Core", "Doteuu" 이름과 로고의 사용권은 주지 않는다 (7조 e).
-- 공식 빌드의 Microsoft 앱 ID는 소스에 없다. 직접 빌드해 배포하려면 자기 앱을 등록·승인받아야 한다.
+- 이 코드를 고치거나 바탕으로 만든 프로그램을 배포하면 그 프로그램도 GPL-3.0으로 소스를 공개해야 해요.
+- **"Powered by Dot. Launcher & Dot. Core"** 문구를 프로그램의 정보(About) 화면과 README에 그대로 남겨야 해요 (7조 b).
+- 수정판은 다른 이름을 쓰고 Dot Launcher의 수정판임을 밝혀야 하며, 공식 Doteuu 배포처럼 보이게 하면 안 돼요 (7조 c).
+- "dot.", "Dot Launcher", "Dot. Core", "Doteuu" 이름과 로고의 사용권은 주지 않아요 (7조 e).
+- 공식 빌드의 Microsoft 앱 ID는 소스에 없어요. 직접 빌드해 배포하려면 자기 앱을 등록·승인받아야 해요.
 
 Powered by Dot. Launcher & Dot. Core
 
