@@ -8,7 +8,7 @@ use dl_core::{
     distribution::{Edition, Server},
     notices::Notice,
 };
-use freya::prelude::*;
+use freya::{animation::*, prelude::*};
 
 use crate::{
     play::PlayState,
@@ -290,6 +290,7 @@ impl Component for Hero {
                             .on_pointer_enter(move |_| name_hover.set(true))
                             .on_pointer_leave(move |_| name_hover.set(false))
                             .on_press(move |_| picker.set(true))
+                            .child(server_icon(p, &server.id, &server.name, state.icons.read().get(&server.id).cloned(), 56.))
                             .child(label().text(server.name.clone()).font_size(52.).font_weight(FontWeight::BOLD).color(p.text))
                             .child(label().text("⌄").font_size(30.).color(p.muted).margin(Gaps::new(0., 0., 14., 0.))),
                     )
@@ -792,6 +793,7 @@ impl Component for PickerRow {
                 state.select(&server);
                 picker.set(false);
             })
+            .child(server_icon(p, &s.id, &s.name, state.icons.read().get(&s.id).cloned(), 40.))
             .child(
                 rect()
                     .width(Size::flex(1.))
@@ -844,5 +846,66 @@ fn ago(fetched_at: u64) -> String {
         s @ 60..3600 => format!("{}분 전에 받음", s / 60),
         s @ 3600..86400 => format!("{}시간 전에 받음", s / 3600),
         s => format!("{}일 전에 받음", s / 86400),
+    }
+}
+
+/// The current background slide fading in over the previous one (MANIFEST_V1 §7.8)
+#[derive(PartialEq)]
+pub struct Slide {
+    pub p: Palette,
+    /// Changes with the server and the slide, so a new slide starts its own fade
+    pub key: String,
+    pub bytes: Option<Bytes>,
+    pub reduce_motion: bool,
+}
+
+impl Component for Slide {
+    fn render(&self) -> impl IntoElement {
+        let reduce = self.reduce_motion;
+        let anim = use_animation(move |conf| {
+            conf.on_creation(OnCreation::Run);
+            AnimNum::new(0., 1.).time(if reduce { 1 } else { 700 }).ease(Ease::InOut)
+        });
+        let opacity = anim.get().value();
+        rect()
+            .position(Position::new_absolute().top(0.).left(0.))
+            .width(Size::fill())
+            .height(Size::fill())
+            .layer(1)
+            .opacity(opacity)
+            .child(backdrop(self.p, &self.key, self.bytes.clone(), (1920., 1080.)))
+    }
+}
+
+/// A server icon (or its first letter on a key-coloured tile)
+pub fn server_icon(p: Palette, id: &str, name: &str, icon: Option<Bytes>, size: f32) -> Element {
+    let tile = rect()
+        .width(Size::px(size))
+        .height(Size::px(size))
+        .corner_radius(size * 0.24)
+        .overflow(Overflow::Clip);
+    match icon {
+        Some(bytes) => tile
+            .child(
+                ImageViewer::new((format!("icon:{id}@{size}"), bytes))
+                    .decode_mode(DecodeMode::Custom(Size2D::new(size * 2., size * 2.)))
+                    .width(Size::fill())
+                    .height(Size::fill())
+                    .aspect_ratio(AspectRatio::Max)
+                    .image_cover(ImageCover::Center),
+            )
+            .into_element(),
+        None => tile
+            .background(p.key_soft)
+            .main_align(Alignment::Center)
+            .cross_align(Alignment::Center)
+            .child(
+                label()
+                    .text(name.chars().next().map(String::from).unwrap_or_default())
+                    .font_size(size * 0.45)
+                    .font_weight(FontWeight::BOLD)
+                    .color(p.key_text),
+            )
+            .into_element(),
     }
 }

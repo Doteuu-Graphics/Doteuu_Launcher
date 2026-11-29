@@ -189,6 +189,17 @@ pub struct Reference {
     pub sha512: Option<String>,
 }
 
+/// Decoration image (MANIFEST_V1 §7.8, C-7): pinned by size and hash, or a plain link whose
+/// content the administrator may change (re-fetched, last good copy kept)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Image {
+    Pinned(Reference),
+    Link(Location),
+}
+
+/// Default seconds per background slide
+pub const SLIDE_SECONDS: u64 = 8;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Channel {
     pub id: String,
@@ -207,9 +218,11 @@ pub struct Server {
     pub edition: Edition,
     pub host: String,
     pub port: u16,
-    pub icon: Option<Reference>,
-    /// Background image for the home screen and the server card.
-    pub banner: Option<Reference>,
+    pub icon: Option<Image>,
+    /// Background slides for the home screen (`banner` first, then `banners`)
+    pub banners: Vec<Image>,
+    /// Seconds per slide (3–600)
+    pub slide_seconds: u64,
     /// Where this server's notices index lives (`notices.json`, MANIFEST_V1 §8). Falls back
     /// to the distribution-wide one. Not hash-pinned: notices change without a new release.
     pub notices: Option<Location>,
@@ -305,6 +318,9 @@ struct RawServer {
     address: Option<RawAddress>,
     icon: Option<RawReference>,
     banner: Option<RawReference>,
+    #[serde(default)]
+    banners: Vec<RawReference>,
+    slide_seconds: Option<u64>,
     notices: Option<RawNotices>,
     #[serde(default)]
     channels: Vec<RawChannel>,
@@ -401,6 +417,20 @@ pub fn resolve_reference_url(base: &Location, value: &str) -> Result<Location, S
             let dir = path.parent().unwrap_or(Path::new("."));
             Ok(Location::File(dir.join(path_part)))
         }
+    }
+}
+
+/// §7.8: size and hashes → pinned; url only → link
+fn image(base: &Location, raw: RawReference, what: &str) -> Result<Image, DocumentError> {
+    let has_hash = raw.hashes.sha256.is_some() || raw.hashes.sha512.is_some();
+    match (raw.size.is_some(), has_hash) {
+        (true, true) => reference(base, raw, what).map(Image::Pinned),
+        (false, false) => {
+            let url = raw.url.ok_or_else(|| invalid(format!("{what}: url is missing")))?;
+            let location = resolve_reference_url(base, &url).map_err(|e| invalid(format!("{what}: {e}")))?;
+            Ok(Image::Link(location))
+        }
+        _ => Err(invalid(format!("{what}: size and hashes go together"))),
     }
 }
 
@@ -521,11 +551,17 @@ pub fn parse(bytes: &[u8], base: &Location) -> Result<Distribution, DocumentErro
                 .position(|c| c.id == want)
                 .ok_or_else(|| invalid(format!("{sid}: defaultChannel {want} is not one of its channels")))?,
         };
-        let icon = s.icon.map(|r| reference(base, r, &format!("{sid}/icon"))).transpose()?;
-        let banner = s
+        // images are decoration: a bad one is left out, the server stays (§7.8)
+        let icon = s.icon.and_then(|r| image(base, r, &format!("{sid}/icon")).ok());
+        let banners: Vec<Image> = s
             .banner
-            .map(|r| reference(base, r, &format!("{sid}/banner")))
-            .transpose()?;
+            .into_iter()
+            .chain(s.banners)
+            .take(21)
+            .enumerate()
+            .filter_map(|(i, r)| image(base, r, &format!("{sid}/banners[{i}]")).ok())
+            .collect();
+        let slide_seconds = s.slide_seconds.unwrap_or(SLIDE_SECONDS).clamp(3, 600);
         let notices = notices_location(base, s.notices, &format!("{sid}/notices"))?.or_else(|| shared_notices.clone());
         servers.push(Server {
             id: sid,
@@ -535,7 +571,8 @@ pub fn parse(bytes: &[u8], base: &Location) -> Result<Distribution, DocumentErro
             host,
             port,
             icon,
-            banner,
+            banners,
+            slide_seconds,
             notices,
             channels,
             default_channel,
@@ -730,8 +767,9 @@ mod tests {
         assert_eq!(s.channels[s.default_channel].id, "stable");
         assert_eq!(d.branding.accent, Some((0x4b, 0x7a, 0x35)));
         assert!(d.branding.logo.is_some());
-        let banner = s.banner.as_ref().unwrap();
+        let Some(Image::Pinned(banner)) = s.banners.first() else { panic!("pinned banner") };
         assert_eq!(banner.mirrors.len(), 1);
+        assert_eq!(s.slide_seconds, SLIDE_SECONDS);
         assert!(s.channels[0].server_manifest.is_some());
         assert_eq!(
             s.channels[0].manifest.location,
@@ -745,6 +783,30 @@ mod tests {
         let mut v: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
         edit(&mut v["servers"][0]);
         serde_json::to_vec(&v).unwrap()
+    }
+
+    #[test]
+    fn slides_and_linked_images() {
+        let bytes = with_server(|s| {
+            s["icon"] = serde_json::json!({ "url": "https://images.example.com/icon.png" });
+            s["banners"] = serde_json::json!([
+                { "url": "https://images.example.com/a.jpg" },
+                { "url": "https://images.example.com/b.jpg", "size": 10 },
+                { "url": "http://images.example.com/c.jpg" },
+                { "url": "slides/d.jpg" }
+            ]);
+            s["slideSeconds"] = 1.into();
+        });
+        let d = parse(&bytes, &base()).unwrap();
+        let s = &d.servers[0];
+        assert!(matches!(&s.icon, Some(Image::Link(_))));
+        // banner (pinned) + a.jpg + d.jpg; the half-pinned and the http one are left out
+        assert_eq!(s.banners.len(), 3);
+        assert_eq!(
+            s.banners[2],
+            Image::Link(Location::Remote(Url::parse("https://files.example.com/net/slides/d.jpg").unwrap()))
+        );
+        assert_eq!(s.slide_seconds, 3);
     }
 
     #[test]

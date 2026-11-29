@@ -7,8 +7,34 @@ use sha2::{Digest, Sha256, Sha512};
 
 use crate::{
     DataDirs,
-    distribution::{LoadError, Location, Reference, fetch_limited},
+    distribution::{Image, LoadError, Location, Reference, fetch_limited},
 };
+
+/// Largest linked (not hash-pinned) image (MANIFEST_V1 §7.8)
+pub const MAX_LINK_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// An image's bytes: pinned ones verified and cached by hash; linked ones fetched again each
+/// time with the last good copy kept for offline use
+pub fn fetch_image(dirs: &DataDirs, image: &Image) -> Result<Vec<u8>, LoadError> {
+    match image {
+        Image::Pinned(r) => fetch_verified(dirs, r, MAX_IMAGE_BYTES),
+        Image::Link(location) => {
+            let key = hex::encode(Sha256::digest(location.to_string().as_bytes()));
+            let path = dirs.root().join("cache").join("links").join(&key[..2]).join(&key);
+            match fetch_limited(location, MAX_LINK_IMAGE_BYTES) {
+                Ok(bytes) => {
+                    if let Some(parent) = path.parent()
+                        && std::fs::create_dir_all(parent).is_ok()
+                    {
+                        let _ = std::fs::write(&path, &bytes);
+                    }
+                    Ok(bytes)
+                }
+                Err(e) => std::fs::read(&path).map_err(|_| e),
+            }
+        }
+    }
+}
 
 /// Largest single asset the launcher will fetch for display (banners, logos).
 pub const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;

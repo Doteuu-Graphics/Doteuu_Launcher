@@ -104,7 +104,13 @@ pub struct AppState {
     pub problem: State<Option<String>>,
     pub page: State<Page>,
     pub servers: State<ServerList>,
-    pub banners: State<HashMap<String, Bytes>>,
+    /// Background slides per server (MANIFEST_V1 §7.8): the first for every server, all for the chosen one
+    pub banners: State<HashMap<String, Vec<Bytes>>>,
+    /// Server icons
+    pub icons: State<HashMap<String, Bytes>>,
+    /// Slide shown now, and a counter that stops older slideshow timers
+    pub slide: State<usize>,
+    pub slide_gen: State<u64>,
     pub live: State<HashMap<String, Live>>,
     pub notices: State<Notices>,
     pub open_notice: State<Option<OpenNotice>>,
@@ -141,6 +147,28 @@ impl AppState {
         self.refresh_live(server);
         self.load_notices(server);
         self.load_options(server);
+        self.load_slides(server);
+    }
+
+    /// Fetches every slide of a server (decoration: failures are left out)
+    pub fn load_slides(mut self, server: &Server) {
+        if server.banners.len() < 2 {
+            return;
+        }
+        let (id, images) = (server.id.clone(), server.banners.clone());
+        background(
+            move || {
+                images
+                    .iter()
+                    .filter_map(|img| assets::fetch_image(&boot().dirs, img).ok().map(Bytes::from))
+                    .collect::<Vec<_>>()
+            },
+            move |slides| {
+                if !slides.is_empty() {
+                    self.banners.write().insert(id, slides);
+                }
+            },
+        );
     }
 
     /// Reads the server's client manifest (verified, cached) for its optional groups
@@ -234,6 +262,21 @@ impl AppState {
     }
 }
 
+/// Moves to the next slide after `seconds`, then again, until a newer timer replaces this one
+fn schedule_slide(mut state: AppState, generation: u64, seconds: u64, count: usize) {
+    background(
+        move || std::thread::sleep(std::time::Duration::from_secs(seconds)),
+        move |_| {
+            if *state.slide_gen.peek() != generation {
+                return;
+            }
+            let next = (*state.slide.peek() + 1) % count;
+            state.slide.set(next);
+            schedule_slide(state, generation, seconds, count);
+        },
+    );
+}
+
 /// Loads the server list, then banners, the chosen server's status and its notices.
 pub fn reload_servers(mut state: AppState) {
     let typed = state.settings.peek().distribution.clone();
@@ -259,27 +302,42 @@ pub fn reload_servers(mut state: AppState) {
                 .distribution
                 .servers
                 .iter()
-                .filter_map(|s| s.banner.clone().map(|b| (s.id.clone(), b)))
+                .map(|s| (s.id.clone(), s.banners.first().cloned(), s.icon.clone()))
                 .collect();
             state.servers.set(ServerList::Ready(Box::new(loaded)));
             if let Some(server) = state.chosen() {
                 state.refresh_live(&server);
                 state.load_notices(&server);
                 state.load_options(&server);
+                state.load_slides(&server);
             }
             // Banners are decoration: failures only mean the gradient stays.
             background(
                 move || {
-                    wanted
-                        .into_iter()
-                        .filter_map(|(id, reference)| {
-                            assets::fetch_verified(&boot().dirs, &reference, assets::MAX_IMAGE_BYTES)
-                                .ok()
-                                .map(|bytes| (id, Bytes::from(bytes)))
-                        })
-                        .collect::<HashMap<_, _>>()
+                    let fetch = |img: &dl_core::distribution::Image| {
+                        assets::fetch_image(&boot().dirs, img).ok().map(Bytes::from)
+                    };
+                    let mut first = HashMap::new();
+                    let mut icons = HashMap::new();
+                    for (id, banner, icon) in wanted {
+                        if let Some(bytes) = banner.as_ref().and_then(fetch) {
+                            first.insert(id.clone(), bytes);
+                        }
+                        if let Some(bytes) = icon.as_ref().and_then(fetch) {
+                            icons.insert(id, bytes);
+                        }
+                    }
+                    (first, icons)
                 },
-                move |fetched| state.banners.set(fetched),
+                move |(first, icons)| {
+                    // keep slides already loaded for the chosen server
+                    let mut banners = state.banners.write();
+                    for (id, bytes) in first {
+                        banners.entry(id).or_insert_with(|| vec![bytes]);
+                    }
+                    drop(banners);
+                    state.icons.set(icons);
+                },
             );
         },
     );
@@ -314,6 +372,9 @@ pub fn app() -> impl IntoElement {
         page: use_state(|| Page::Home),
         servers: use_state(|| ServerList::Loading),
         banners: use_state(HashMap::new),
+        icons: use_state(HashMap::new),
+        slide: use_state(|| 0),
+        slide_gen: use_state(|| 0),
         live: use_state(HashMap::new),
         notices: use_state(|| Notices::None),
         open_notice: use_state(|| None),
@@ -354,7 +415,26 @@ pub fn app() -> impl IntoElement {
     let page = *state.page.read();
     let reduce_motion = state.settings.read().reduce_motion;
     let chosen = state.chosen();
-    let banner = chosen.as_ref().and_then(|s| state.banners.read().get(&s.id).cloned());
+    let slides = chosen.as_ref().and_then(|s| state.banners.read().get(&s.id).cloned()).unwrap_or_default();
+    let seconds = chosen.as_ref().map_or(dl_core::distribution::SLIDE_SECONDS, |s| s.slide_seconds);
+    let playing = matches!(*state.play.read(), crate::play::PlayState::Started);
+    // slideshow: one timer at a time, paused while a game runs (no work while playing)
+    use_side_effect_with_deps(
+        &(chosen.as_ref().map(|s| s.id.clone()), slides.len(), seconds, playing),
+        move |(_, count, seconds, playing)| {
+            let mut state = state;
+            let next_gen = *state.slide_gen.peek() + 1;
+            state.slide_gen.set(next_gen);
+            if *count > 1 && !*playing {
+                schedule_slide(state, next_gen, *seconds, *count);
+            } else {
+                state.slide.set(0);
+            }
+        },
+    );
+    let index = *state.slide.read();
+    let banner = (!slides.is_empty()).then(|| slides[index % slides.len()].clone());
+    let previous = (slides.len() > 1).then(|| slides[(index + slides.len() - 1) % slides.len()].clone());
     let brand = match &*state.servers.read() {
         ServerList::Ready(loaded) => loaded
             .distribution
@@ -375,9 +455,15 @@ pub fn app() -> impl IntoElement {
         .child(home::backdrop(
             p,
             chosen.as_ref().map(|s| s.id.as_str()).unwrap_or("none"),
-            banner,
+            previous,
             (1920., 1080.),
         ))
+        .child(home::Slide {
+            p,
+            key: format!("{}#{index}", chosen.as_ref().map(|s| s.id.as_str()).unwrap_or("none")),
+            bytes: banner,
+            reduce_motion,
+        })
         .child(home::scrim(p, page == Page::Home))
         .child(
             rect()
