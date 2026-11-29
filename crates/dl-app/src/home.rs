@@ -6,7 +6,7 @@ use dl_core::{
     distribution::{Edition, Server},
     notices::Notice,
 };
-use freya::{animation::*, prelude::*};
+use freya::{animation::*, elements::image::ImageHandle, prelude::*};
 
 use crate::{
     play::PlayState,
@@ -65,38 +65,97 @@ pub struct FadeImage {
 /// How long one image takes to dissolve into the next
 const DISSOLVE_MS: u64 = 1200;
 
+/// A decoded image ready to draw, with the fingerprint of the bytes it came from
+#[derive(Clone)]
+struct Decoded {
+    id: u64,
+    handle: ImageHandle,
+}
+
+/// How many decoded images one `FadeImage` keeps, so a slideshow does not decode again
+const KEEP_DECODED: usize = 6;
+
+type Layers = (Option<Decoded>, Option<Decoded>);
+
+/// Puts `next` over what is showing now and starts the dissolve
+fn show(mut layers: State<Layers>, mut anim: UseAnimation<AnimNum>, next: Option<Decoded>) {
+    let shown = layers.peek().1.clone();
+    layers.set((shown, next));
+    anim.start();
+}
+
 impl Component for FadeImage {
     fn render(&self) -> impl IntoElement {
         let reduce = self.reduce_motion;
-        // (what was showing, what fades in over it)
-        let mut layers = use_state(|| (None::<Picture>, None::<Picture>));
-        let mut anim = use_animation(move |_| {
+        let decode = self.decode;
+        // (what was showing, what fades in over it). An image joins only once it is decoded,
+        // so the dissolve never starts on an empty layer and then pops in.
+        let layers = use_state(|| (None::<Decoded>, None::<Decoded>));
+        let mut decoded = use_state(Vec::<Decoded>::new);
+        let mut wanted = use_state(|| None::<u64>);
+        let scope = use_hook(current_scope_id);
+        let anim = use_animation(move |_| {
             AnimNum::new(0., 1.).time(if reduce { 1 } else { DISSOLVE_MS }).ease(Ease::InOut)
         });
         use_side_effect_with_deps(&self.picture, move |next| {
-            let shown = layers.peek().1.clone();
-            if shown == *next {
+            let id = next.as_ref().map(|p| p.id);
+            if *wanted.peek() != id {
+                wanted.set(id);
+            }
+            if layers.peek().1.as_ref().map(|d| d.id) == id {
                 return;
             }
-            layers.set((shown, next.clone()));
-            anim.start();
+            let Some(picture) = next.clone() else {
+                return show(layers, anim, None);
+            };
+            if let Some(hit) = decoded.peek().iter().find(|d| d.id == picture.id).cloned() {
+                return show(layers, anim, Some(hit));
+            }
+            // decoding a large banner can take a moment: do it first, then dissolve
+            spawn_in_scope(
+                async move {
+                    let source = ImageSource::from((picture.id, picture.bytes.clone()));
+                    let size = DecodeSize::new(decode.0.round() as u32, decode.1.round() as u32);
+                    let Ok((image, bytes)) = source.load(Some(size), SamplingMode::default()).await else {
+                        return;
+                    };
+                    let item = Decoded { id: picture.id, handle: ImageHandle::new(image, bytes) };
+                    {
+                        let mut list = decoded.write();
+                        list.retain(|d| d.id != item.id);
+                        list.push(item.clone());
+                        if list.len() > KEEP_DECODED {
+                            list.remove(0);
+                        }
+                    }
+                    if *wanted.peek() == Some(item.id) {
+                        show(layers, anim, Some(item));
+                    }
+                },
+                scope,
+            );
         });
         let (under, over) = layers.read().clone();
         let running = *anim.is_running().read();
         let opacity = if *anim.has_run_yet().read() { anim.get().value() } else { 0. };
-        let (p, decode, fallback) = (self.p, self.decode, self.fallback.clone());
-        let layer = move |picture: Option<Picture>, opacity: f32| {
+        let (p, fallback) = (self.p, self.fallback.clone());
+        // `depth` keeps the old image below the incoming one. Nodes on the same layer are
+        // painted in the order they were created, not in child order: when the old image's
+        // node happened to be newer, it covered the dissolve and the swap showed as a cut at
+        // the end. Layers also grow with nesting depth, so the old image goes down (-2) rather
+        // than the new one up, which keeps both below the scrim drawn over the backdrop.
+        let layer = move |picture: Option<Decoded>, opacity: f32, depth: i16| {
             let fill = rect()
                 .position(Position::new_absolute().top(0.).left(0.))
                 .width(Size::fill())
                 .height(Size::fill())
+                .layer(depth)
                 .opacity(opacity)
                 .overflow(Overflow::Clip);
             match (picture, &fallback) {
                 (Some(pic), _) => fill
                     .child(
-                        ImageViewer::new((format!("img:{:x}@{}x{}", pic.id, decode.0, decode.1), pic.bytes))
-                            .decode_mode(DecodeMode::Custom(Size2D::new(decode.0, decode.1)))
+                        image(pic.handle)
                             .width(Size::fill())
                             .height(Size::fill())
                             .aspect_ratio(AspectRatio::Max)
@@ -129,8 +188,8 @@ impl Component for FadeImage {
             .width(Size::fill())
             .height(Size::fill())
             // the old image stays underneath only while the new one fades in
-            .children((running || opacity < 1.).then(|| layer(under, 1.)))
-            .child(layer(over, opacity))
+            .children((running || opacity < 1.).then(|| layer(under, 1., -2)))
+            .child(layer(over, opacity, 0))
     }
 }
 
@@ -304,11 +363,20 @@ struct Hero {
     live: Option<Live>,
 }
 
+/// Size of the server icon above its name
+const ICON_SIZE: f32 = 96.;
+/// Room kept for two MOTD lines, so the server status coming and going never moves anything
+const MOTD_HEIGHT: f32 = 44.;
+/// Fixed room under the play button for what Play is doing
+const PROGRESS_HEIGHT: f32 = 62.;
+const PROGRESS_WIDTH: f32 = 560.;
+
 impl Component for Hero {
     fn render(&self) -> impl IntoElement {
         let p = self.p;
         let state = self.state;
         let server = &self.server;
+        let reduce = state.settings.read().reduce_motion;
         let bedrock_elsewhere = server.edition == Edition::Bedrock && !cfg!(target_os = "windows");
 
         let (dot, status_text, motd) = match &self.live {
@@ -335,45 +403,53 @@ impl Component for Hero {
         rect()
             .width(Size::fill())
             .spacing(10.)
-            // icon, name and who can join
+            // the icon sits above the name, on the same left edge
+            .child(server_icon(p, &server.name, state.icons.read().get(&server.id).cloned(), ICON_SIZE, reduce))
             .child(
                 rect()
                     .horizontal()
                     .cross_align(Alignment::Center)
                     .spacing(14.)
-                    .child(server_icon(
-                        p,
-                        &server.name,
-                        state.icons.read().get(&server.id).cloned(),
-                        56.,
-                        state.settings.read().reduce_motion,
-                    ))
-                    .child(label().text(server.name.clone()).font_size(52.).font_weight(FontWeight::BOLD).color(p.text))
+                    .margin(Gaps::new(4., 0., 0., 0.))
+                    .child(
+                        label()
+                            .text(server.name.clone())
+                            .font_size(52.)
+                            .font_weight(FontWeight::BOLD)
+                            .color(p.text)
+                            .max_lines(1),
+                    )
                     .child(chip(p, server.players().label(), true)),
             )
-            // live status + MOTD
+            .children(
+                server
+                    .description
+                    .clone()
+                    .map(|d| label().text(d).font_size(14.).color(p.muted).max_width(Size::px(640.)).max_lines(2)),
+            )
+            // live status; pressing it pings the server again
             .child(
-                // pressing the status line pings the server again
                 rect()
                     .horizontal()
                     .cross_align(Alignment::Center)
                     .spacing(8.)
                     .on_press(refresh)
                     .child(rect().width(Size::px(9.)).height(Size::px(9.)).corner_radius(5.).background(dot))
-                    .child(label().text(status_text).font_size(13.5).color(p.text)),
+                    .child(label().text(status_text).font_size(13.5).color(p.text).max_lines(1)),
             )
-            .children(motd.into_iter().take(2).map(|line| label().text(line).font_size(15.).color(p.text).max_lines(1)))
-            .children(
-                server
-                    .description
-                    .clone()
-                    .map(|d| label().text(d).font_size(14.).color(p.muted).max_width(Size::px(640.))),
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(MOTD_HEIGHT))
+                    .spacing(2.)
+                    .children(motd.into_iter().take(2).map(|line| {
+                        label().text(line).font_size(15.).color(p.text).max_lines(1).max_width(Size::px(640.))
+                    })),
             )
             .child(if bedrock_elsewhere {
                 // D-L3: Bedrock only runs on Windows; elsewhere explain how to join.
                 rect()
                     .spacing(6.)
-                    .margin(Gaps::new(6., 0., 0., 0.))
                     .padding(Gaps::new_symmetric(12., 16.))
                     .corner_radius(14.)
                     .background(p.glass_strong)
@@ -408,187 +484,302 @@ impl Component for Hero {
                 play_area(p, self.state, server.clone())
             } else {
                 rect()
-                    .horizontal()
-                    .cross_align(Alignment::Center)
+                    .width(Size::fill())
                     .spacing(14.)
-                    .margin(Gaps::new(6., 0., 0., 0.))
-                    .child(PrimaryButton { p, text: "플레이", enabled: false, on_press: EventHandler::new(|_| {}) })
-                    .child(PickServerButton { p, state })
-                    .child(label().text("Bedrock 실행은 곧 지원돼요").font_size(12.5).color(p.muted))
+                    .child(
+                        rect()
+                            .horizontal()
+                            .cross_align(Alignment::Center)
+                            .spacing(12.)
+                            .child(PlayButton { p, text: "플레이", enabled: false, on_press: EventHandler::new(|_| {}) })
+                            .child(PickServerButton { p, state }),
+                    )
+                    .child(
+                        rect()
+                            .height(Size::px(PROGRESS_HEIGHT))
+                            .child(label().text("Bedrock 실행은 곧 지원돼요").font_size(12.5).color(p.muted)),
+                    )
                     .into_element()
             })
     }
 }
 
-/// Play button, progress and result for a Java server (L2)
+/// Play, server choice and the server's optional extras on one row; below it a panel of
+/// fixed size that shows what Play is doing, so nothing around it moves (L2)
 fn play_area(p: Palette, state: AppState, server: Server) -> Element {
     let current = state.play.read().clone();
     let busy = current.busy();
     let cancel = state.play_cancel.read().clone();
-    let status = match &current {
-        PlayState::Idle => label().text("").font_size(12.5).color(p.muted),
-        PlayState::Checking => label().text("게임 파일을 확인하는 중…").font_size(12.5).color(p.text),
-        PlayState::Downloading { done, total } => label()
-            .text(format!(
-                "게임 파일 받는 중… {} / {} MB ({}%)",
-                done >> 20,
-                total >> 20,
-                if *total > 0 { done * 100 / total } else { 0 }
-            ))
-            .font_size(12.5)
-            .color(p.text),
-        PlayState::Syncing { done, total } => label()
-            .text(format!("서버의 모드·설정 맞추는 중… {done} / {total}"))
-            .font_size(12.5)
-            .color(p.text),
-        PlayState::SigningIn => label().text("로그인을 확인하는 중…").font_size(12.5).color(p.text),
-        PlayState::Started => label().text("게임을 실행했어요. 곧 서버로 접속해요.").font_size(12.5).color(p.key_text),
-        PlayState::Waiting(t) => label().text(t.clone()).font_size(12.5).color(p.key_text),
-        PlayState::Failed(t) => label().text(t.clone()).font_size(12.5).color(p.danger),
-        // asked in its own box below the buttons
-        PlayState::ConfirmHosts(_) => label().text("").font_size(12.5).color(p.muted),
-    };
-    let allow_hosts = match &current {
-        PlayState::ConfirmHosts(hosts) => Some(hosts.clone()),
-        _ => None,
-    };
     let on_play = {
         let server = server.clone();
         let cancel = cancel.clone();
         move |_| crate::play::start(state, server.clone(), cancel.clone())
     };
     let groups = state.options.read().get(&server.id).cloned().unwrap_or_default();
-    let group_row = (!groups.is_empty()).then(|| {
+    let toggles = groups.into_iter().map(move |(g, on)| {
         let server_id = server.id.clone();
-        rect()
-            .horizontal()
-            .cross_align(Alignment::Center)
-            .spacing(8.)
-            .child(label().text("선택 설치").font_size(12.5).color(p.muted))
-            .children(groups.into_iter().map(move |(g, on)| {
-                let server_id = server_id.clone();
-                let mut options = state.options;
-                let name = g.name.clone();
-                let button = GlassButton {
-                    p,
-                    text: if on { "켜짐" } else { "꺼짐" },
-                    on_press: EventHandler::new(move |_| {
-                        let game_dir = dl_core::game::GameDirs::new(&crate::boot().dirs).instance(&server_id);
-                        if dl_core::sync::set_group(&game_dir, &g.id, !on).is_ok()
-                            && let Some(list) = options.write().get_mut(&server_id)
-                            && let Some(entry) = list.iter_mut().find(|(x, _)| x.id == g.id)
-                        {
-                            entry.1 = !on;
-                        }
-                    }),
-                };
-                rect()
-                    .horizontal()
-                    .cross_align(Alignment::Center)
-                    .spacing(6.)
-                    .child(label().text(name).font_size(12.5).color(p.text))
-                    .child(button)
-                    .into_element()
-            }))
-            .into_element()
+        let mut options = state.options;
+        ToggleChip {
+            p,
+            text: g.name.clone(),
+            on,
+            on_press: EventHandler::new(move |_| {
+                let game_dir = dl_core::game::GameDirs::new(&crate::boot().dirs).instance(&server_id);
+                if dl_core::sync::set_group(&game_dir, &g.id, !on).is_ok()
+                    && let Some(list) = options.write().get_mut(&server_id)
+                    && let Some(entry) = list.iter_mut().find(|(x, _)| x.id == g.id)
+                {
+                    entry.1 = !on;
+                }
+            }),
+        }
+        .into_element()
     });
+    let toggles: Vec<Element> = toggles.collect();
     rect()
         .width(Size::fill())
-        .spacing(8.)
-        .margin(Gaps::new(6., 0., 0., 0.))
-        .child(play_row(p, state, server, busy, cancel, status, allow_hosts, on_play))
-        .children(group_row)
+        .spacing(14.)
+        .child(
+            rect()
+                .horizontal()
+                .cross_align(Alignment::Center)
+                .spacing(12.)
+                .child(PlayButton {
+                    p,
+                    text: if busy { "준비 중…" } else { "플레이" },
+                    enabled: !busy,
+                    on_press: EventHandler::new(on_play),
+                })
+                .child(PickServerButton { p, state })
+                .children((!toggles.is_empty()).then(|| {
+                    rect().width(Size::px(1.)).height(Size::px(26.)).margin(Gaps::new_symmetric(0., 4.)).background(p.line).into_element()
+                }))
+                .children(toggles),
+        )
+        .child(progress_panel(p, state, &current, cancel))
         .into_element()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn play_row(
+/// What Play is doing, in a panel that always takes the same room (empty while idle)
+fn progress_panel(
     p: Palette,
     state: AppState,
-    server: Server,
-    busy: bool,
+    current: &PlayState,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    status: Label,
-    allow_hosts: Option<Vec<String>>,
-    on_play: impl FnMut(()) + 'static,
 ) -> Element {
-    let buttons = rect()
-        .width(Size::fill())
+    // (text, detail on the right, text colour, bar: None = no bar, Some(None) = working, Some(Some(f)) = done f)
+    let (text, detail, color, bar): (String, Option<String>, Color, Option<Option<f32>>) = match current {
+        PlayState::Idle => {
+            return rect().width(Size::px(PROGRESS_WIDTH)).height(Size::px(PROGRESS_HEIGHT)).into_element();
+        }
+        PlayState::Checking => ("서버 구성과 게임 파일을 확인하는 중".into(), None, p.text, Some(None)),
+        PlayState::Downloading { done, total } => (
+            "게임 파일을 받는 중".into(),
+            Some(format!(
+                "{} / {} MB · {}%",
+                done >> 20,
+                total >> 20,
+                if *total > 0 { done * 100 / total } else { 0 }
+            )),
+            p.text,
+            Some(Some(if *total > 0 { *done as f32 / *total as f32 } else { 0. })),
+        ),
+        PlayState::Syncing { done, total } => (
+            "서버의 모드와 설정을 맞추는 중".into(),
+            Some(format!("{done} / {total}")),
+            p.text,
+            Some(Some(if *total > 0 { *done as f32 / *total as f32 } else { 0. })),
+        ),
+        PlayState::SigningIn => ("로그인을 확인하는 중".into(), None, p.text, Some(None)),
+        PlayState::Started => ("게임을 실행했어요. 곧 서버로 접속해요.".into(), None, p.key_text, Some(Some(1.))),
+        PlayState::Waiting(t) => (t.clone(), None, p.key_text, None),
+        PlayState::Failed(t) => (t.clone(), None, p.danger, None),
+    };
+    let busy = current.busy();
+    let mut play = state.play;
+    let action = if busy {
+        GlassButton {
+            p,
+            text: "취소",
+            on_press: EventHandler::new(move |_| cancel.store(true, std::sync::atomic::Ordering::Relaxed)),
+        }
+    } else {
+        GlassButton { p, text: "닫기", on_press: EventHandler::new(move |_| play.set(PlayState::Idle)) }
+    };
+    rect()
+        .width(Size::px(PROGRESS_WIDTH))
+        .height(Size::px(PROGRESS_HEIGHT))
         .horizontal()
         .content(Content::Flex)
         .cross_align(Alignment::Center)
         .spacing(14.)
-        .child(PrimaryButton { p, text: if busy { "준비 중…" } else { "플레이" }, enabled: !busy, on_press: EventHandler::new(on_play) })
-        .child(PickServerButton { p, state })
-        .children(busy.then(|| {
-            let cancel = cancel.clone();
-            GlassButton {
-                p,
-                text: "취소",
-                on_press: EventHandler::new(move |_| cancel.store(true, std::sync::atomic::Ordering::Relaxed)),
-            }
-            .into_element()
-        }))
-        // the status takes what is left of the row and wraps there
-        .child(rect().width(Size::flex(1.)).child(status.max_lines(2)));
-    rect()
-        .width(Size::fill())
-        .spacing(10.)
-        .child(buttons)
-        .children(allow_hosts.map(|hosts| allow_hosts_box(p, state, server, cancel, hosts)))
-        .into_element()
-}
-
-/// Asks before the first download from a host the player has not allowed yet
-fn allow_hosts_box(
-    p: Palette,
-    state: AppState,
-    server: Server,
-    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    hosts: Vec<String>,
-) -> Element {
-    let mut play = state.play;
-    rect()
-        .max_width(Size::px(640.))
-        .horizontal()
-        .content(Content::Flex)
-        .cross_align(Alignment::Center)
-        .spacing(12.)
         .padding(Gaps::new(10., 10., 10., 16.))
         .corner_radius(14.)
         .background(p.glass_strong)
         .child(
             rect()
                 .width(Size::flex(1.))
-                .spacing(2.)
+                .spacing(7.)
                 .child(
-                    label()
-                        .text("이 서버는 처음 보는 곳에서도 파일을 받아요")
-                        .font_size(13.)
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .color(p.text),
+                    rect()
+                        .width(Size::fill())
+                        .horizontal()
+                        .content(Content::Flex)
+                        .cross_align(Alignment::Center)
+                        .spacing(10.)
+                        .child(
+                            label()
+                                .text(text)
+                                .font_size(13.)
+                                .color(color)
+                                .width(Size::flex(1.))
+                                .max_lines(if bar.is_some() { 1 } else { 2 }),
+                        )
+                        .children(detail.map(|d| label().text(d).font_size(12.5).color(p.muted).max_lines(1))),
                 )
-                .child(label().text(hosts.join(", ")).font_size(12.5).color(p.muted).max_lines(2)),
+                .children(bar.map(|fraction| ProgressBar { p, fraction }.into_element())),
         )
-        .child(GlassButton {
-            p,
-            text: "취소",
-            on_press: EventHandler::new(move |_| play.set(PlayState::Idle)),
-        })
-        .child(PrimaryButton {
-            p,
-            text: "허용하고 계속",
-            enabled: true,
-            on_press: EventHandler::new(move |_| {
-                let game_dir = dl_core::game::GameDirs::new(&crate::boot().dirs).instance(&server.id);
-                let mut play = state.play;
-                match dl_core::sync::trust_hosts(&game_dir, &hosts) {
-                    Ok(()) => crate::play::start(state, server.clone(), cancel.clone()),
-                    Err(e) => play.set(PlayState::Failed(format!("허용을 저장하지 못했어요 ({e})."))),
-                }
-            }),
-        })
+        .child(action)
         .into_element()
+}
+
+/// A thin bar: filled to `fraction`, or a moving segment while the amount is unknown
+#[derive(PartialEq)]
+struct ProgressBar {
+    p: Palette,
+    fraction: Option<f32>,
+}
+
+impl Component for ProgressBar {
+    fn render(&self) -> impl IntoElement {
+        let p = self.p;
+        let working = use_animation(|conf| {
+            conf.on_finish(OnFinish::restart());
+            AnimNum::new(0., 1.).time(1300).ease(Ease::InOut)
+        });
+        // runs only while the amount is unknown, and stops with it
+        use_side_effect_with_deps(&self.fraction.is_none(), move |unknown| {
+            let mut working = working;
+            if *unknown {
+                working.start();
+            } else {
+                working.reset();
+            }
+        });
+        let target = self.fraction.unwrap_or(0.).clamp(0., 1.);
+        let filled = use_animation_transition(target, |from: f32, to: f32| AnimNum::new(from, to).time(300).ease(Ease::Out));
+        let (start, width) = match self.fraction {
+            Some(_) => (0., filled.get().value() * 100.),
+            None => {
+                // a segment 30% wide sweeping from off the left edge to off the right edge
+                let left = working.get().value() * 130. - 30.;
+                let start = left.max(0.);
+                (start, (left + 30.).min(100.) - start)
+            }
+        };
+        rect()
+            .width(Size::fill())
+            .height(Size::px(6.))
+            .corner_radius(3.)
+            .overflow(Overflow::Clip)
+            .background(p.line)
+            .horizontal()
+            .child(rect().width(Size::percent(start)).height(Size::fill()))
+            .child(rect().width(Size::percent(width.max(0.))).height(Size::fill()).corner_radius(3.).background(p.key))
+    }
+}
+
+/// The big play button; its width does not change with its text
+#[derive(PartialEq)]
+struct PlayButton {
+    p: Palette,
+    text: &'static str,
+    enabled: bool,
+    on_press: EventHandler<()>,
+}
+
+impl Component for PlayButton {
+    fn render(&self) -> impl IntoElement {
+        let mut hover = use_state(|| false);
+        let on_press = self.on_press.clone();
+        let enabled = self.enabled;
+        let p = self.p;
+        rect()
+            .width(Size::px(150.))
+            .height(Size::px(48.))
+            .main_align(Alignment::Center)
+            .cross_align(Alignment::Center)
+            .corner_radius(14.)
+            .background(if !enabled {
+                p.surface_2
+            } else if *hover.read() {
+                p.key_hover
+            } else {
+                p.key
+            })
+            .on_pointer_enter(move |_| hover.set(true))
+            .on_pointer_leave(move |_| hover.set(false))
+            .on_press(move |_| {
+                if enabled {
+                    on_press.call(())
+                }
+            })
+            .child(
+                label()
+                    .text(self.text)
+                    .font_size(16.)
+                    .font_weight(FontWeight::BOLD)
+                    .color(if enabled { p.on_key } else { p.muted })
+                    .max_lines(1),
+            )
+    }
+}
+
+/// An optional extra of the server (e.g. shaders) with an on/off switch
+#[derive(PartialEq)]
+struct ToggleChip {
+    p: Palette,
+    text: String,
+    on: bool,
+    on_press: EventHandler<()>,
+}
+
+impl Component for ToggleChip {
+    fn render(&self) -> impl IntoElement {
+        let mut hover = use_state(|| false);
+        let p = self.p;
+        let on = self.on;
+        let on_press = self.on_press.clone();
+        rect()
+            .height(Size::px(48.))
+            .horizontal()
+            .cross_align(Alignment::Center)
+            .spacing(10.)
+            .padding(Gaps::new_symmetric(0., 14.))
+            .corner_radius(14.)
+            .background(if *hover.read() { p.glass_strong } else { p.glass })
+            .on_pointer_enter(move |_| hover.set(true))
+            .on_pointer_leave(move |_| hover.set(false))
+            .on_press(move |_| on_press.call(()))
+            .child(label().text(self.text.clone()).font_weight(FontWeight::SEMI_BOLD).color(p.text).max_lines(1))
+            .child(
+                rect()
+                    .width(Size::px(36.))
+                    .height(Size::px(20.))
+                    .corner_radius(10.)
+                    .padding(Gaps::new_all(3.))
+                    .horizontal()
+                    .main_align(if on { Alignment::End } else { Alignment::Start })
+                    .background(if on { p.key } else { p.line })
+                    .child(
+                        rect()
+                            .width(Size::px(14.))
+                            .height(Size::px(14.))
+                            .corner_radius(7.)
+                            .background(if on { p.on_key } else { p.text }),
+                    ),
+            )
+    }
 }
 
 /// Notice list width, and its width while a notice is open
@@ -856,8 +1047,10 @@ impl Component for PickServerButton {
         let mut hover = use_state(|| false);
         let mut picker = self.state.picker_open;
         rect()
-            .padding(Gaps::new_symmetric(10., 18.))
-            .corner_radius(12.)
+            .height(Size::px(48.))
+            .main_align(Alignment::Center)
+            .padding(Gaps::new_symmetric(0., 20.))
+            .corner_radius(14.)
             .background(if *hover.read() { p.glass_strong } else { p.glass })
             .on_pointer_enter(move |_| hover.set(true))
             .on_pointer_leave(move |_| hover.set(false))

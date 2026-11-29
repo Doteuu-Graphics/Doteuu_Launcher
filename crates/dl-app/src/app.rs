@@ -116,6 +116,8 @@ pub struct AppState {
     pub slide_gen: State<u64>,
     pub live: State<HashMap<String, Live>>,
     pub notices: State<Notices>,
+    /// The server `notices` belongs to
+    pub notices_of: State<Option<String>>,
     /// Counter that stops older notice refresh timers (a new server or reload starts a new one)
     pub notice_gen: State<u64>,
     pub open_notice: State<Option<OpenNotice>>,
@@ -129,7 +131,15 @@ pub struct AppState {
     pub play_cancel: State<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Optional groups of each server's client manifest: (group, on)
     pub options: State<HashMap<String, Vec<(dl_core::sync::OptionalGroup, bool)>>>,
+    /// The start screen covers the launcher until the server list and the chosen server's
+    /// icon and banner are there, or `SPLASH_MAX_SECS` have passed
+    pub splash: State<bool>,
+    /// The first fetch of every server's icon and banner from the web has finished
+    pub images_fetched: State<bool>,
 }
+
+/// Longest the start screen waits for images that are not kept from an earlier run
+pub const SPLASH_MAX_SECS: u64 = 6;
 
 impl AppState {
     /// The server the player picked (or the first one).
@@ -228,7 +238,10 @@ impl AppState {
 
     pub fn refresh_live(mut self, server: &Server) {
         let (id, edition, host, port) = (server.id.clone(), server.edition, server.host.clone(), server.port);
-        self.live.write().insert(id.clone(), Live::Checking);
+        // a known status stays on screen until the new one arrives, so nothing jumps
+        if !self.live.peek().contains_key(&id) {
+            self.live.write().insert(id.clone(), Live::Checking);
+        }
         background(
             move || status::query(edition, &host, port),
             move |result| {
@@ -242,24 +255,38 @@ impl AppState {
     }
 
     pub fn load_notices(mut self, server: &Server) {
-        self.open_notice.set(None);
         let generation = *self.notice_gen.peek() + 1;
         self.notice_gen.set(generation);
+        // notices already on screen (and an opened one) stay while they are read again
+        let same_server = *self.notices_of.peek() == Some(server.id.clone());
+        if !same_server {
+            self.open_notice.set(None);
+            self.notices_of.set(Some(server.id.clone()));
+        }
         let Some(source) = server.notices.clone() else {
             return self.notices.set(Notices::None);
         };
-        self.notices.set(Notices::Loading);
+        if !(same_server && matches!(*self.notices.peek(), Notices::Ready { .. })) {
+            self.notices.set(Notices::Loading);
+        }
         let again = source.clone();
         background(
             move || notices::load_index(&boot().dirs, &source),
             move |result| {
+                // a newer server or reload asked again meanwhile
+                if *self.notice_gen.peek() != generation {
+                    return;
+                }
                 if let Ok((items, _)) = &result {
                     self.load_thumbnails(items);
                 }
-                self.notices.set(match result {
+                let next = match result {
                     Ok((items, stale)) => Notices::Ready { items, stale },
                     Err(e) => Notices::Failed(e.to_string()),
-                });
+                };
+                if *self.notices.peek() != next {
+                    self.notices.set(next);
+                }
                 schedule_notice_refresh(self, generation, again);
             },
         );
@@ -473,7 +500,13 @@ pub fn reload_servers(mut state: AppState) {
                         .map(|(id, banner, icon)| (id, fetch(banner), fetch(icon)))
                         .collect::<ServerImages>()
                 },
-                move |found| apply_images(state, found, true),
+                move |found| {
+                    apply_images(state, found, true);
+                    let mut fetched = state.images_fetched;
+                    if !*fetched.peek() {
+                        fetched.set(true);
+                    }
+                },
             );
         },
     );
@@ -513,6 +546,7 @@ pub fn app() -> impl IntoElement {
         slide_gen: use_state(|| 0),
         live: use_state(HashMap::new),
         notices: use_state(|| Notices::None),
+        notices_of: use_state(|| None),
         notice_gen: use_state(|| 0),
         open_notice: use_state(|| None),
         notice_images: use_state(HashMap::new),
@@ -521,8 +555,40 @@ pub fn app() -> impl IntoElement {
         play: use_state(|| crate::play::PlayState::Idle),
         play_cancel: use_state(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))),
         options: use_state(HashMap::new),
+        splash: use_state(|| true),
+        images_fetched: use_state(|| false),
     };
-    use_hook(move || reload_servers(state));
+    use_hook(move || {
+        reload_servers(state);
+        // the start screen never waits longer than this
+        let mut splash = state.splash;
+        background(
+            || std::thread::sleep(std::time::Duration::from_secs(SPLASH_MAX_SECS)),
+            move |_| splash.set(false),
+        );
+    });
+    // ...and ends sooner once there is something to show: the list (or why there is none),
+    // and the chosen server's icon and first banner, from the last run or the web
+    let start_ready = match &*state.servers.read() {
+        ServerList::Loading => false,
+        ServerList::Ready(_) => match state.chosen() {
+            None => true,
+            Some(server) => {
+                let banner_ok = server.banners.is_empty()
+                    || state.banners.read().get(&server.id).is_some_and(|s| !s.is_empty());
+                let icon_ok = server.icon.is_none() || state.icons.read().contains_key(&server.id);
+                (banner_ok && icon_ok) || *state.images_fetched.read()
+            }
+        },
+        _ => true,
+    };
+    use_side_effect_with_deps(&start_ready, move |ready| {
+        let mut splash = state.splash;
+        if *ready && *splash.peek() {
+            // a moment for the images to be decoded, so they are there as the screen lifts
+            background(|| std::thread::sleep(std::time::Duration::from_millis(350)), move |_| splash.set(false));
+        }
+    });
 
     let window = Platform::get().current_window();
     let os_dark = *window.preferred_theme.read() == PreferredTheme::Dark;
@@ -604,6 +670,11 @@ pub fn app() -> impl IntoElement {
             accounts: state.accounts,
         })
         .children((*state.picker_open.read()).then(|| home::ServerPicker { p, state }.into_element()))
+        .child(crate::splash::Splash {
+            p,
+            visible: *state.splash.read(),
+            reduce_motion,
+        })
 }
 
 #[derive(PartialEq)]
@@ -659,7 +730,7 @@ impl Component for TopBar {
 }
 
 /// The top-left logo (`brand::LOGO_SVG`): text in the theme's text color, `#ACCENT` in the accent.
-fn wordmark(p: Palette, height: f32) -> impl IntoElement {
+pub(crate) fn wordmark(p: Palette, height: f32) -> impl IntoElement {
     let svg = dl_core::brand::LOGO_SVG.replace("#ACCENT", &format!("#{:02X}{:02X}{:02X}", p.key.r(), p.key.g(), p.key.b()));
     let (w, h) = view_box(&svg).unwrap_or((6., 1.));
     SvgViewer::new(Bytes::from(svg))

@@ -7,6 +7,7 @@ mod notice_view;
 mod pages;
 mod play;
 mod palette;
+mod splash;
 mod widgets;
 
 use std::sync::OnceLock;

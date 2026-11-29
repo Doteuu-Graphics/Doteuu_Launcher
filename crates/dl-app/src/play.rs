@@ -33,8 +33,6 @@ pub enum PlayState {
     Started,
     /// Not an error: Mojang has not approved the app yet, files are ready
     Waiting(String),
-    /// The server's files come from hosts the player has not allowed yet (MANIFEST_V1 §2.8)
-    ConfirmHosts(Vec<String>),
     Failed(String),
 }
 
@@ -48,7 +46,6 @@ enum PlayError {
     NoAccount,
     Manifest(String),
     Sync(SyncError),
-    ConfirmHosts(Vec<String>),
     Game(GameError),
     Account(AccountError),
     Spawn(String),
@@ -57,17 +54,16 @@ enum PlayError {
 fn text(e: &PlayError) -> PlayState {
     let failed = |s: &str| PlayState::Failed(s.to_owned());
     match e {
-        PlayError::ConfirmHosts(hosts) => PlayState::ConfirmHosts(hosts.clone()),
         PlayError::NoAccount => PlayState::Waiting(
             "게임 파일은 모두 준비됐어요. 계정 화면에서 Microsoft 계정으로 로그인하면 실행할 수 있어요.".into(),
         ),
         PlayError::Manifest(m) => PlayState::Failed(format!("서버의 게임 구성을 불러오지 못했어요 ({m}).")),
         PlayError::Sync(SyncError::Download { path, .. }) => PlayState::Failed(format!("서버 파일({path})을 받지 못했어요. 잠시 뒤 다시 시도해 주세요.")),
-        PlayError::Sync(SyncError::Cancelled) => failed("취소했어요."),
+        // the player asked for it: back to idle, not an error
+        PlayError::Sync(SyncError::Cancelled) | PlayError::Game(GameError::Cancelled) => PlayState::Idle,
         PlayError::Sync(e) => PlayState::Failed(format!("서버 파일을 맞추지 못했어요 ({e}).")),
         PlayError::Game(GameError::Network(_)) => failed("게임 파일을 받지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요."),
         PlayError::Game(GameError::Checksum(f)) => PlayState::Failed(format!("받은 파일({f})이 공식 파일과 달라요. 다시 시도해 주세요.")),
-        PlayError::Game(GameError::Cancelled) => failed("취소했어요."),
         PlayError::Game(GameError::NoRuntime) => failed("이 PC에 맞는 자바 런타임이 없어요."),
         PlayError::Game(GameError::UnknownVersion(v)) => PlayState::Failed(format!("Minecraft {v} 버전을 찾지 못했어요.")),
         PlayError::Game(e) => PlayState::Failed(format!("게임을 준비하지 못했어요 ({e}).")),
@@ -114,11 +110,8 @@ pub fn start(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
                 .map_err(|e| PlayError::Manifest(e.to_string()))?;
             let manifest = sync::parse_client_manifest(&bytes, &channel.manifest.location).map_err(PlayError::Sync)?;
             let gdirs = GameDirs::new(dirs);
-            // ask before downloading from hosts this server has not used before
-            let hosts = sync::unknown_hosts(&gdirs.instance(&server.id), &manifest, &channel.manifest.location);
-            if !hosts.is_empty() {
-                return Err(PlayError::ConfirmHosts(hosts));
-            }
+            // Download hosts are not asked about (decision E-016): the player chose this
+            // administrator's server list, and every file is checked against its size and hash.
             let progress = |done: u64, total: u64| {
                 let _ = tx.unbounded_send(if total == 0 { PlayState::Checking } else { PlayState::Downloading { done, total } });
             };

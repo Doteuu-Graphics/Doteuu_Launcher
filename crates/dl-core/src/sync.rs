@@ -557,49 +557,6 @@ fn extract_zip(bytes: &[u8], dest: &Path) -> Result<(), SyncError> {
     Ok(())
 }
 
-fn host_of(location: &Location) -> Option<String> {
-    match location {
-        Location::Remote(url) => url.host_str().map(str::to_ascii_lowercase),
-        Location::File(_) => None,
-    }
-}
-
-/// Download hosts in the manifest other than the manifest's own host and the hosts the player
-/// already allowed for this server (MANIFEST_V1 §2.8: ask before using a host for the first time).
-pub fn unknown_hosts(game_dir: &Path, manifest: &ClientManifest, manifest_location: &Location) -> Vec<String> {
-    let own = host_of(manifest_location);
-    let trusted = trusted_hosts(game_dir);
-    let mut out: Vec<String> = manifest
-        .files
-        .iter()
-        .flat_map(|f| std::iter::once(&f.reference.location).chain(&f.reference.mirrors))
-        .filter_map(host_of)
-        .filter(|h| Some(h) != own.as_ref() && !trusted.contains(h))
-        .collect();
-    out.sort();
-    out.dedup();
-    out
-}
-
-fn trusted_hosts(game_dir: &Path) -> HashSet<String> {
-    std::fs::read(game_dir.join(DOT_DIR).join("trusted-hosts.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
-}
-
-/// Remembers hosts the player allowed for this server
-pub fn trust_hosts(game_dir: &Path, hosts: &[String]) -> Result<(), SyncError> {
-    let mut all = trusted_hosts(game_dir);
-    all.extend(hosts.iter().map(|h| h.to_ascii_lowercase()));
-    let dot = game_dir.join(DOT_DIR);
-    std::fs::create_dir_all(&dot).map_err(|e| io(e, &dot))?;
-    let mut list: Vec<&String> = all.iter().collect();
-    list.sort();
-    let path = dot.join("trusted-hosts.json");
-    std::fs::write(&path, serde_json::to_vec_pretty(&list).expect("hosts serialize")).map_err(|e| io(e, &path))
-}
-
 /// Turns an optional group on or off for this server (applied at the next sync)
 pub fn set_group(game_dir: &Path, id: &str, on: bool) -> Result<(), SyncError> {
     let dot = game_dir.join(DOT_DIR);
@@ -741,26 +698,6 @@ mod tests {
         // nothing is deleted: moved files are kept under .dot/removed
         let kept: usize = walk(&game.join(".dot/removed"));
         assert!(kept >= 3);
-    }
-
-    #[test]
-    fn asks_about_new_hosts_once() {
-        let tmp = tempfile::tempdir().unwrap();
-        let game = tmp.path().join("game");
-        let base = Location::Remote(url::Url::parse("https://files.example.com/net/client.json").unwrap());
-        let sha = "a".repeat(64);
-        let m = parse_client_manifest(
-            &manifest_json(&[
-                format!(r#"{{"path":"mods/a.jar","size":1,"hashes":{{"sha256":"{sha}"}},"sources":[{{"url":"https://cdn.modrinth.com/a.jar"}},{{"url":"objects/a"}}]}}"#),
-                format!(r#"{{"path":"mods/b.jar","size":1,"hashes":{{"sha256":"{sha}"}},"sources":[{{"url":"https://CDN.modrinth.com/b.jar"}},{{"url":"https://github.com/x/b.jar"}}]}}"#),
-            ]
-            .join(",")),
-            &base,
-        )
-        .unwrap();
-        assert_eq!(unknown_hosts(&game, &m, &base), ["cdn.modrinth.com", "github.com"]);
-        trust_hosts(&game, &["cdn.modrinth.com".into()]).unwrap();
-        assert_eq!(unknown_hosts(&game, &m, &base), ["github.com"]);
     }
 
     fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
