@@ -15,34 +15,122 @@ use crate::{
     widgets::{PrimaryButton, card, chip, use_enter},
 };
 
-/// Banner image (or gradient) filling its parent. `decode` caps the decoded size so a
-/// large banner does not stay in memory at full size.
-pub fn backdrop(p: Palette, id: &str, banner: Option<Bytes>, decode: (f32, f32)) -> Element {
-    let layer = rect()
-        .position(Position::new_absolute().top(0.).left(0.))
-        .width(Size::fill())
-        .height(Size::fill())
-        .layer(1);
-    match banner {
-        Some(bytes) => layer
-            .overflow(Overflow::Clip)
-            .child(
-                ImageViewer::new((format!("{id}@{}x{}", decode.0, decode.1), bytes))
-                    .decode_mode(DecodeMode::Custom(Size2D::new(decode.0, decode.1)))
-                    .width(Size::fill())
-                    .height(Size::fill())
-                    .aspect_ratio(AspectRatio::Max)
-                    .image_cover(ImageCover::Center),
-            )
-            .into_element(),
-        None => layer
-            .background(
-                LinearGradient::new()
-                    .angle(135.)
-                    .stop((p.key_soft, 0.))
-                    .stop((p.bg, 75.)),
-            )
-            .into_element(),
+/// Image bytes with a cheap content fingerprint, so a changed image (a new slide, or a fresh
+/// copy replacing the cached one) is told apart without comparing every byte on each render.
+#[derive(Clone)]
+pub struct Picture {
+    id: u64,
+    bytes: Bytes,
+}
+
+impl Picture {
+    pub fn new(bytes: Bytes) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let n = bytes.len();
+        n.hash(&mut h);
+        bytes[..n.min(4096)].hash(&mut h);
+        bytes[n.saturating_sub(4096)..].hash(&mut h);
+        Self { id: h.finish(), bytes }
+    }
+}
+
+impl PartialEq for Picture {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+/// What shows where there is no image (yet)
+#[derive(Clone, PartialEq)]
+pub enum Fallback {
+    /// The accent gradient behind the pages
+    Gradient,
+    /// A server's first letter on a key-coloured tile, at this font size
+    Letter(String, f32),
+}
+
+/// An image filling its parent that dissolves into the next one whenever it changes:
+/// slide to slide, server to server, or the cached copy to a newer one from the web.
+/// `decode` caps the decoded size so a large banner does not stay in memory at full size.
+#[derive(PartialEq)]
+pub struct FadeImage {
+    pub p: Palette,
+    pub picture: Option<Picture>,
+    pub fallback: Fallback,
+    pub decode: (f32, f32),
+    pub reduce_motion: bool,
+}
+
+/// How long one image takes to dissolve into the next
+const DISSOLVE_MS: u64 = 1200;
+
+impl Component for FadeImage {
+    fn render(&self) -> impl IntoElement {
+        let reduce = self.reduce_motion;
+        // (what was showing, what fades in over it)
+        let mut layers = use_state(|| (None::<Picture>, None::<Picture>));
+        let mut anim = use_animation(move |_| {
+            AnimNum::new(0., 1.).time(if reduce { 1 } else { DISSOLVE_MS }).ease(Ease::InOut)
+        });
+        use_side_effect_with_deps(&self.picture, move |next| {
+            let shown = layers.peek().1.clone();
+            if shown == *next {
+                return;
+            }
+            layers.set((shown, next.clone()));
+            anim.start();
+        });
+        let (under, over) = layers.read().clone();
+        let running = *anim.is_running().read();
+        let opacity = if *anim.has_run_yet().read() { anim.get().value() } else { 0. };
+        let (p, decode, fallback) = (self.p, self.decode, self.fallback.clone());
+        let layer = move |picture: Option<Picture>, opacity: f32| {
+            let fill = rect()
+                .position(Position::new_absolute().top(0.).left(0.))
+                .width(Size::fill())
+                .height(Size::fill())
+                .opacity(opacity)
+                .overflow(Overflow::Clip);
+            match (picture, &fallback) {
+                (Some(pic), _) => fill
+                    .child(
+                        ImageViewer::new((format!("img:{:x}@{}x{}", pic.id, decode.0, decode.1), pic.bytes))
+                            .decode_mode(DecodeMode::Custom(Size2D::new(decode.0, decode.1)))
+                            .width(Size::fill())
+                            .height(Size::fill())
+                            .aspect_ratio(AspectRatio::Max)
+                            .image_cover(ImageCover::Center),
+                    )
+                    .into_element(),
+                (None, Fallback::Gradient) => fill
+                    .background(
+                        LinearGradient::new()
+                            .angle(135.)
+                            .stop((p.key_soft, 0.))
+                            .stop((p.bg, 75.)),
+                    )
+                    .into_element(),
+                (None, Fallback::Letter(text, size)) => fill
+                    .background(p.key_soft)
+                    .main_align(Alignment::Center)
+                    .cross_align(Alignment::Center)
+                    .child(
+                        label()
+                            .text(text.clone())
+                            .font_size(*size)
+                            .font_weight(FontWeight::BOLD)
+                            .color(p.key_text),
+                    )
+                    .into_element(),
+            }
+        };
+        rect()
+            .width(Size::fill())
+            .height(Size::fill())
+            // the old image stays underneath only while the new one fades in
+            .children((running || opacity < 1.).then(|| layer(under, 1.)))
+            .child(layer(over, opacity))
     }
 }
 
@@ -253,7 +341,13 @@ impl Component for Hero {
                     .horizontal()
                     .cross_align(Alignment::Center)
                     .spacing(14.)
-                    .child(server_icon(p, &server.id, &server.name, state.icons.read().get(&server.id).cloned(), 56.))
+                    .child(server_icon(
+                        p,
+                        &server.name,
+                        state.icons.read().get(&server.id).cloned(),
+                        56.,
+                        state.settings.read().reduce_motion,
+                    ))
                     .child(label().text(server.name.clone()).font_size(52.).font_weight(FontWeight::BOLD).color(p.text))
                     .child(chip(p, server.players().label(), true)),
             )
@@ -351,10 +445,8 @@ fn play_area(p: Palette, state: AppState, server: Server) -> Element {
         PlayState::Started => label().text("게임을 실행했어요. 곧 서버로 접속해요.").font_size(12.5).color(p.key_text),
         PlayState::Waiting(t) => label().text(t.clone()).font_size(12.5).color(p.key_text),
         PlayState::Failed(t) => label().text(t.clone()).font_size(12.5).color(p.danger),
-        PlayState::ConfirmHosts(hosts) => label()
-            .text(format!("이 서버는 처음 보는 곳에서도 파일을 받아요: {}. 허용할까요?", hosts.join(", ")))
-            .font_size(12.5)
-            .color(p.text),
+        // asked in its own box below the buttons
+        PlayState::ConfirmHosts(_) => label().text("").font_size(12.5).color(p.muted),
     };
     let allow_hosts = match &current {
         PlayState::ConfirmHosts(hosts) => Some(hosts.clone()),
@@ -401,6 +493,7 @@ fn play_area(p: Palette, state: AppState, server: Server) -> Element {
             .into_element()
     });
     rect()
+        .width(Size::fill())
         .spacing(8.)
         .margin(Gaps::new(6., 0., 0., 0.))
         .child(play_row(p, state, server, busy, cancel, status, allow_hosts, on_play))
@@ -419,30 +512,14 @@ fn play_row(
     allow_hosts: Option<Vec<String>>,
     on_play: impl FnMut(()) + 'static,
 ) -> Element {
-    rect()
+    let buttons = rect()
+        .width(Size::fill())
         .horizontal()
+        .content(Content::Flex)
         .cross_align(Alignment::Center)
         .spacing(14.)
         .child(PrimaryButton { p, text: if busy { "준비 중…" } else { "플레이" }, enabled: !busy, on_press: EventHandler::new(on_play) })
         .child(PickServerButton { p, state })
-        .child(status)
-        .children(allow_hosts.map(|hosts| {
-            let server = server.clone();
-            let cancel = cancel.clone();
-            GlassButton {
-                p,
-                text: "허용하고 계속",
-                on_press: EventHandler::new(move |_| {
-                    let game_dir = dl_core::game::GameDirs::new(&crate::boot().dirs).instance(&server.id);
-                    let mut play = state.play;
-                    match dl_core::sync::trust_hosts(&game_dir, &hosts) {
-                        Ok(()) => crate::play::start(state, server.clone(), cancel.clone()),
-                        Err(e) => play.set(PlayState::Failed(format!("허용을 저장하지 못했어요 ({e})."))),
-                    }
-                }),
-            }
-            .into_element()
-        }))
         .children(busy.then(|| {
             let cancel = cancel.clone();
             GlassButton {
@@ -452,6 +529,65 @@ fn play_row(
             }
             .into_element()
         }))
+        // the status takes what is left of the row and wraps there
+        .child(rect().width(Size::flex(1.)).child(status.max_lines(2)));
+    rect()
+        .width(Size::fill())
+        .spacing(10.)
+        .child(buttons)
+        .children(allow_hosts.map(|hosts| allow_hosts_box(p, state, server, cancel, hosts)))
+        .into_element()
+}
+
+/// Asks before the first download from a host the player has not allowed yet
+fn allow_hosts_box(
+    p: Palette,
+    state: AppState,
+    server: Server,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    hosts: Vec<String>,
+) -> Element {
+    let mut play = state.play;
+    rect()
+        .max_width(Size::px(640.))
+        .horizontal()
+        .content(Content::Flex)
+        .cross_align(Alignment::Center)
+        .spacing(12.)
+        .padding(Gaps::new(10., 10., 10., 16.))
+        .corner_radius(14.)
+        .background(p.glass_strong)
+        .child(
+            rect()
+                .width(Size::flex(1.))
+                .spacing(2.)
+                .child(
+                    label()
+                        .text("이 서버는 처음 보는 곳에서도 파일을 받아요")
+                        .font_size(13.)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .color(p.text),
+                )
+                .child(label().text(hosts.join(", ")).font_size(12.5).color(p.muted).max_lines(2)),
+        )
+        .child(GlassButton {
+            p,
+            text: "취소",
+            on_press: EventHandler::new(move |_| play.set(PlayState::Idle)),
+        })
+        .child(PrimaryButton {
+            p,
+            text: "허용하고 계속",
+            enabled: true,
+            on_press: EventHandler::new(move |_| {
+                let game_dir = dl_core::game::GameDirs::new(&crate::boot().dirs).instance(&server.id);
+                let mut play = state.play;
+                match dl_core::sync::trust_hosts(&game_dir, &hosts) {
+                    Ok(()) => crate::play::start(state, server.clone(), cancel.clone()),
+                    Err(e) => play.set(PlayState::Failed(format!("허용을 저장하지 못했어요 ({e})."))),
+                }
+            }),
+        })
         .into_element()
 }
 
@@ -750,7 +886,7 @@ impl Component for GlassButton {
             .on_pointer_enter(move |_| hover.set(true))
             .on_pointer_leave(move |_| hover.set(false))
             .on_press(move |_| on_press.call(()))
-            .child(label().text(self.text).font_size(12.5).color(p.text))
+            .child(label().text(self.text).font_size(12.5).color(p.text).max_lines(1))
     }
 }
 
@@ -884,7 +1020,13 @@ impl Component for PickerRow {
                 state.select(&server);
                 picker.set(false);
             })
-            .child(server_icon(p, &s.id, &s.name, state.icons.read().get(&s.id).cloned(), 40.))
+            .child(server_icon(
+                p,
+                &s.name,
+                state.icons.read().get(&s.id).cloned(),
+                40.,
+                state.settings.read().reduce_motion,
+            ))
             .child(
                 rect()
                     .width(Size::flex(1.))
@@ -926,63 +1068,37 @@ impl Component for PickerRow {
     }
 }
 
-/// The current background slide fading in over the previous one (MANIFEST_V1 §7.8)
-#[derive(PartialEq)]
-pub struct Slide {
-    pub p: Palette,
-    /// Changes with the server and the slide, so a new slide starts its own fade
-    pub key: String,
-    pub bytes: Option<Bytes>,
-    pub reduce_motion: bool,
+/// The chosen server's background slide behind every page, dissolving into the next one
+/// (MANIFEST_V1 §7.8)
+pub fn backdrop(p: Palette, banner: Option<Bytes>, reduce_motion: bool) -> Element {
+    rect()
+        .position(Position::new_absolute().top(0.).left(0.))
+        .width(Size::fill())
+        .height(Size::fill())
+        .layer(1)
+        .child(FadeImage {
+            p,
+            picture: banner.map(Picture::new),
+            fallback: Fallback::Gradient,
+            decode: (1920., 1080.),
+            reduce_motion,
+        })
+        .into_element()
 }
 
-impl Component for Slide {
-    fn render(&self) -> impl IntoElement {
-        let reduce = self.reduce_motion;
-        let anim = use_animation(move |conf| {
-            conf.on_creation(OnCreation::Run);
-            AnimNum::new(0., 1.).time(if reduce { 1 } else { 700 }).ease(Ease::InOut)
-        });
-        let opacity = anim.get().value();
-        rect()
-            .position(Position::new_absolute().top(0.).left(0.))
-            .width(Size::fill())
-            .height(Size::fill())
-            .layer(1)
-            .opacity(opacity)
-            .child(backdrop(self.p, &self.key, self.bytes.clone(), (1920., 1080.)))
-    }
-}
-
-/// A server icon (or its first letter on a key-coloured tile)
-pub fn server_icon(p: Palette, id: &str, name: &str, icon: Option<Bytes>, size: f32) -> Element {
-    let tile = rect()
+/// A server icon (or its first letter on a key-coloured tile); a newer icon fades in
+pub fn server_icon(p: Palette, name: &str, icon: Option<Bytes>, size: f32, reduce_motion: bool) -> Element {
+    rect()
         .width(Size::px(size))
         .height(Size::px(size))
         .corner_radius(size * 0.24)
-        .overflow(Overflow::Clip);
-    match icon {
-        Some(bytes) => tile
-            .child(
-                ImageViewer::new((format!("icon:{id}@{size}"), bytes))
-                    .decode_mode(DecodeMode::Custom(Size2D::new(size * 2., size * 2.)))
-                    .width(Size::fill())
-                    .height(Size::fill())
-                    .aspect_ratio(AspectRatio::Max)
-                    .image_cover(ImageCover::Center),
-            )
-            .into_element(),
-        None => tile
-            .background(p.key_soft)
-            .main_align(Alignment::Center)
-            .cross_align(Alignment::Center)
-            .child(
-                label()
-                    .text(name.chars().next().map(String::from).unwrap_or_default())
-                    .font_size(size * 0.45)
-                    .font_weight(FontWeight::BOLD)
-                    .color(p.key_text),
-            )
-            .into_element(),
-    }
+        .overflow(Overflow::Clip)
+        .child(FadeImage {
+            p,
+            picture: icon.map(Picture::new),
+            fallback: Fallback::Letter(name.chars().next().map(String::from).unwrap_or_default(), size * 0.45),
+            decode: (size * 2., size * 2.),
+            reduce_motion,
+        })
+        .into_element()
 }

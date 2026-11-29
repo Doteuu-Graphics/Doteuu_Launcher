@@ -37,12 +37,15 @@ impl Page {
 pub const TOP_BAR: f32 = 64.;
 
 /// Runs blocking work (network, disk) on a thread and hands the result back to the UI.
+/// The hand-back belongs to the window, not to the component that asked: a button that
+/// disappears while the work runs (the reload button under the loading screen, a picker row
+/// once the picker closes) must not cancel it.
 pub fn background<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(T) + 'static) {
     let (tx, rx) = futures_channel::oneshot::channel();
     std::thread::spawn(move || {
         let _ = tx.send(work());
     });
-    spawn(async move {
+    spawn_in_window(async move {
         if let Ok(value) = rx.await {
             done(value);
         }
@@ -152,12 +155,35 @@ impl AppState {
         self.load_slides(server);
     }
 
-    /// Fetches every slide of a server (decoration: failures are left out)
-    pub fn load_slides(mut self, server: &Server) {
+    /// Every slide of a server: the copies kept from last time at once, then the fresh ones
+    /// (decoration: failures are left out). The first slide comes with the server list.
+    pub fn load_slides(self, server: &Server) {
         if server.banners.len() < 2 {
             return;
         }
         let (id, images) = (server.id.clone(), server.banners.clone());
+        let (cached_id, cached_images) = (id.clone(), images.clone());
+        background(
+            move || {
+                cached_images
+                    .iter()
+                    .filter_map(|img| assets::cached_image(&boot().dirs, img).map(Bytes::from))
+                    .collect::<Vec<_>>()
+            },
+            move |slides| {
+                // only adds slides not shown yet; never puts an older copy back
+                if slides.is_empty() {
+                    return;
+                }
+                let mut banners = self.banners;
+                let mut banners = banners.write();
+                let entry = banners.entry(cached_id).or_default();
+                if slides.len() > entry.len() {
+                    let keep = entry.len();
+                    entry.extend(slides.into_iter().skip(keep));
+                }
+            },
+        );
         background(
             move || {
                 images
@@ -166,8 +192,9 @@ impl AppState {
                     .collect::<Vec<_>>()
             },
             move |slides| {
-                if !slides.is_empty() {
-                    self.banners.write().insert(id, slides);
+                let mut banners = self.banners;
+                if !slides.is_empty() && banners.peek().get(&id) != Some(&slides) {
+                    banners.write().insert(id, slides);
                 }
             },
         );
@@ -343,7 +370,41 @@ fn schedule_slide(mut state: AppState, generation: u64, seconds: u64, count: usi
     );
 }
 
+/// First banner and icon of each server: `(server id, banner, icon)`
+type ServerImages = Vec<(String, Option<Bytes>, Option<Bytes>)>;
+
+/// Puts banners and icons on screen. The copies kept from last time (`fresh == false`) only
+/// fill empty places, so they never cover a newer image that arrived first; fresh ones replace
+/// what is shown when they differ (the picture then dissolves into the new one).
+fn apply_images(state: AppState, found: ServerImages, fresh: bool) {
+    let (mut banners, mut icons) = (state.banners, state.icons);
+    for (id, banner, icon) in found {
+        if let Some(bytes) = banner {
+            let current = banners.peek().get(&id).and_then(|s| s.first().cloned());
+            match current {
+                None => {
+                    banners.write().entry(id.clone()).or_default().insert(0, bytes);
+                }
+                Some(old) if fresh && old != bytes => {
+                    if let Some(slides) = banners.write().get_mut(&id) {
+                        slides[0] = bytes;
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+        if let Some(bytes) = icon {
+            let current = icons.peek().get(&id).cloned();
+            if current.is_none() || (fresh && current.as_ref() != Some(&bytes)) {
+                icons.write().insert(id, bytes);
+            }
+        }
+    }
+}
+
 /// Loads the server list, then banners, the chosen server's status and its notices.
+/// While a list is already on screen it stays there until the new one arrives (and stays
+/// if the new one cannot be loaded), so a reload never blanks the launcher.
 pub fn reload_servers(mut state: AppState) {
     let typed = state.settings.peek().distribution.clone();
     let source: Source = match &boot().source {
@@ -356,12 +417,22 @@ pub fn reload_servers(mut state: AppState) {
         },
         Err(e) => return state.servers.set(ServerList::BadSource(e.to_string())),
     };
-    state.servers.set(ServerList::Loading);
+    let shown = matches!(*state.servers.peek(), ServerList::Ready(_));
+    if !shown {
+        state.servers.set(ServerList::Loading);
+    }
     background(
         move || distribution::load(&boot().dirs, &source),
         move |result| {
             let loaded = match result {
                 Ok(loaded) => loaded,
+                Err(_) if matches!(*state.servers.peek(), ServerList::Ready(_)) => {
+                    // keep the list on screen; its notices still get re-read
+                    if let Some(server) = state.chosen() {
+                        state.load_notices(&server);
+                    }
+                    return;
+                }
                 Err(e) => return state.servers.set(ServerList::Failed(e.to_string())),
             };
             let wanted: Vec<_> = loaded
@@ -377,33 +448,32 @@ pub fn reload_servers(mut state: AppState) {
                 state.load_options(&server);
                 state.load_slides(&server);
             }
-            // Banners are decoration: failures only mean the gradient stays.
+            // Banners and icons are decoration: failures only mean the gradient or letter stays.
+            // The copies kept from last time show at once; the web ones replace them when they differ.
+            let cached = wanted.clone();
             background(
                 move || {
-                    let fetch = |img: &dl_core::distribution::Image| {
-                        assets::fetch_image(&boot().dirs, img).ok().map(Bytes::from)
+                    let read = |img: Option<dl_core::distribution::Image>| {
+                        img.and_then(|i| assets::cached_image(&boot().dirs, &i)).map(Bytes::from)
                     };
-                    let mut first = HashMap::new();
-                    let mut icons = HashMap::new();
-                    for (id, banner, icon) in wanted {
-                        if let Some(bytes) = banner.as_ref().and_then(fetch) {
-                            first.insert(id.clone(), bytes);
-                        }
-                        if let Some(bytes) = icon.as_ref().and_then(fetch) {
-                            icons.insert(id, bytes);
-                        }
-                    }
-                    (first, icons)
+                    cached
+                        .into_iter()
+                        .map(|(id, banner, icon)| (id, read(banner), read(icon)))
+                        .collect::<ServerImages>()
                 },
-                move |(first, icons)| {
-                    // keep slides already loaded for the chosen server
-                    let mut banners = state.banners.write();
-                    for (id, bytes) in first {
-                        banners.entry(id).or_insert_with(|| vec![bytes]);
-                    }
-                    drop(banners);
-                    state.icons.set(icons);
+                move |found| apply_images(state, found, false),
+            );
+            background(
+                move || {
+                    let fetch = |img: Option<dl_core::distribution::Image>| {
+                        img.and_then(|i| assets::fetch_image(&boot().dirs, &i).ok()).map(Bytes::from)
+                    };
+                    wanted
+                        .into_iter()
+                        .map(|(id, banner, icon)| (id, fetch(banner), fetch(icon)))
+                        .collect::<ServerImages>()
                 },
+                move |found| apply_images(state, found, true),
             );
         },
     );
@@ -501,7 +571,6 @@ pub fn app() -> impl IntoElement {
     );
     let index = *state.slide.read();
     let banner = (!slides.is_empty()).then(|| slides[index % slides.len()].clone());
-    let previous = (slides.len() > 1).then(|| slides[(index + slides.len() - 1) % slides.len()].clone());
 
     rect()
         .width(Size::fill())
@@ -510,18 +579,7 @@ pub fn app() -> impl IntoElement {
         .color(p.text)
         .font_size(14.)
         // the chosen server's banner shows through on every page
-        .child(home::backdrop(
-            p,
-            chosen.as_ref().map(|s| s.id.as_str()).unwrap_or("none"),
-            previous,
-            (1920., 1080.),
-        ))
-        .child(home::Slide {
-            p,
-            key: format!("{}#{index}", chosen.as_ref().map(|s| s.id.as_str()).unwrap_or("none")),
-            bytes: banner,
-            reduce_motion,
-        })
+        .child(home::backdrop(p, banner, reduce_motion))
         .child(home::scrim(p, page == Page::Home))
         .child(
             rect()

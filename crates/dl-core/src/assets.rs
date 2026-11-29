@@ -19,8 +19,7 @@ pub fn fetch_image(dirs: &DataDirs, image: &Image) -> Result<Vec<u8>, LoadError>
     match image {
         Image::Pinned(r) => fetch_verified(dirs, r, MAX_IMAGE_BYTES),
         Image::Link(location) => {
-            let key = hex::encode(Sha256::digest(location.to_string().as_bytes()));
-            let path = dirs.root().join("cache").join("links").join(&key[..2]).join(&key);
+            let path = link_cache_path(dirs, location);
             match fetch_limited(location, MAX_LINK_IMAGE_BYTES) {
                 Ok(bytes) => {
                     if let Some(parent) = path.parent()
@@ -34,6 +33,23 @@ pub fn fetch_image(dirs: &DataDirs, image: &Image) -> Result<Vec<u8>, LoadError>
             }
         }
     }
+}
+
+/// The copy of an image kept from an earlier run, without touching the network, so the
+/// launcher can show it at once and swap in the fresh one when `fetch_image` returns.
+pub fn cached_image(dirs: &DataDirs, image: &Image) -> Option<Vec<u8>> {
+    match image {
+        Image::Pinned(r) => {
+            let bytes = std::fs::read(cache_path(dirs, cache_key(r)?)).ok()?;
+            matches(r, &bytes).then_some(bytes)
+        }
+        Image::Link(location) => std::fs::read(link_cache_path(dirs, location)).ok(),
+    }
+}
+
+fn link_cache_path(dirs: &DataDirs, location: &Location) -> PathBuf {
+    let key = hex::encode(Sha256::digest(location.to_string().as_bytes()));
+    dirs.root().join("cache").join("links").join(&key[..2]).join(&key)
 }
 
 /// Largest single asset the launcher will fetch for display (banners, logos).
@@ -140,6 +156,31 @@ mod tests {
         let mut bad = reference_for(tampered, b"image bytez");
         bad.size = 11;
         assert!(fetch_verified(&dirs, &bad, MAX_IMAGE_BYTES).is_err());
+    }
+
+    #[test]
+    fn cached_image_reads_the_last_copy_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = DataDirs::at(dir.path().join("data"));
+        let pinned_file = dir.path().join("icon.png");
+        let link_file = dir.path().join("banner.png");
+        std::fs::write(&pinned_file, b"icon").unwrap();
+        std::fs::write(&link_file, b"banner v1").unwrap();
+        let pinned = Image::Pinned(reference_for(pinned_file.clone(), b"icon"));
+        let link = Image::Link(Location::File(link_file.clone()));
+        // nothing kept yet
+        assert!(cached_image(&dirs, &pinned).is_none());
+        assert!(cached_image(&dirs, &link).is_none());
+        fetch_image(&dirs, &pinned).unwrap();
+        fetch_image(&dirs, &link).unwrap();
+        // the originals change or go away: the kept copies are still there
+        std::fs::remove_file(&pinned_file).unwrap();
+        std::fs::write(&link_file, b"banner v2").unwrap();
+        assert_eq!(cached_image(&dirs, &pinned).unwrap(), b"icon");
+        assert_eq!(cached_image(&dirs, &link).unwrap(), b"banner v1");
+        // the next fetch brings the new link image and keeps it
+        assert_eq!(fetch_image(&dirs, &link).unwrap(), b"banner v2");
+        assert_eq!(cached_image(&dirs, &link).unwrap(), b"banner v2");
     }
 
     #[test]
