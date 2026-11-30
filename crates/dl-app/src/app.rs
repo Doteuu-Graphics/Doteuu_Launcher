@@ -131,6 +131,10 @@ pub struct AppState {
     pub play_cancel: State<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Optional groups of each server's client manifest: (group, on)
     pub options: State<HashMap<String, Vec<(dl_core::sync::OptionalGroup, bool)>>>,
+    /// What the last sync of each server changed (from `.dot/last-changes.json` or this run)
+    pub changes: State<HashMap<String, dl_core::sync::SavedChanges>>,
+    /// The "바뀐 내용" window is open
+    pub changes_open: State<bool>,
     /// The start screen covers the launcher until the server list and the chosen server's
     /// icon and banner are there, or `SPLASH_MAX_SECS` have passed
     pub splash: State<bool>,
@@ -142,6 +146,14 @@ pub struct AppState {
 pub const SPLASH_MAX_SECS: u64 = 6;
 
 impl AppState {
+    /// Moving images may play: not while a game runs or the window is minimized (no work
+    /// nobody sees). "움직임 줄이기" is checked where the image is drawn.
+    pub fn motion_allowed(&self) -> bool {
+        let playing = matches!(*self.play.read(), crate::play::PlayState::Started);
+        let size = *Platform::get().current_window().root_size.read();
+        !playing && size.width >= 1. && size.height >= 1.
+    }
+
     /// The server the player picked (or the first one).
     pub fn chosen(&self) -> Option<Server> {
         let list = self.servers.read();
@@ -163,6 +175,27 @@ impl AppState {
         self.load_notices(server);
         self.load_options(server);
         self.load_slides(server);
+        self.load_changes(server);
+    }
+
+    /// Reads what the last sync of this server changed (shown under the play button)
+    pub fn load_changes(self, server: &Server) {
+        let id = server.id.clone();
+        background(
+            {
+                let id = id.clone();
+                move || dl_core::sync::last_changes(&dl_core::game::GameDirs::new(&boot().dirs).instance(&id))
+            },
+            move |saved| {
+                let mut all = self.changes;
+                if let Some(saved) = saved
+                    && !saved.changes.first
+                    && !all.peek().contains_key(&id)
+                {
+                    all.write().insert(id, saved);
+                }
+            },
+        );
     }
 
     /// Every slide of a server: the copies kept from last time at once, then the fresh ones
@@ -474,6 +507,7 @@ pub fn reload_servers(mut state: AppState) {
                 state.load_notices(&server);
                 state.load_options(&server);
                 state.load_slides(&server);
+                state.load_changes(&server);
             }
             // Banners and icons are decoration: failures only mean the gradient or letter stays.
             // The copies kept from last time show at once; the web ones replace them when they differ.
@@ -527,6 +561,18 @@ pub fn update_settings(
     settings.set(next);
 }
 
+/// Opens a folder in the system file manager (only ever on a click).
+pub fn open_folder(path: &std::path::Path) {
+    let _ = std::fs::create_dir_all(path);
+    #[cfg(target_os = "windows")]
+    let program = "explorer";
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let program = "xdg-open";
+    let _ = std::process::Command::new(program).arg(path).spawn();
+}
+
 /// Opens an https link in the player's browser (only ever on a click).
 pub fn open_link(url: &str) {
     if url.starts_with("https://") {
@@ -555,11 +601,21 @@ pub fn app() -> impl IntoElement {
         play: use_state(|| crate::play::PlayState::Idle),
         play_cancel: use_state(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))),
         options: use_state(HashMap::new),
+        changes: use_state(HashMap::new),
+        changes_open: use_state(|| false),
         splash: use_state(|| true),
         images_fetched: use_state(|| false),
     };
     use_hook(move || {
         reload_servers(state);
+        // old downloads nobody used for a month (at most once a day, after start-up)
+        background(
+            || {
+                std::thread::sleep(std::time::Duration::from_secs(20));
+                dl_core::assets::prune_cache(&boot().dirs)
+            },
+            |_| {},
+        );
         // the start screen never waits longer than this
         let mut splash = state.splash;
         background(
@@ -645,7 +701,7 @@ pub fn app() -> impl IntoElement {
         .color(p.text)
         .font_size(14.)
         // the chosen server's banner shows through on every page
-        .child(home::backdrop(p, banner, reduce_motion))
+        .child(home::backdrop(p, banner, reduce_motion, state.motion_allowed()))
         .child(home::scrim(p, page == Page::Home))
         .child(
             rect()
@@ -670,6 +726,7 @@ pub fn app() -> impl IntoElement {
             accounts: state.accounts,
         })
         .children((*state.picker_open.read()).then(|| home::ServerPicker { p, state }.into_element()))
+        .children((*state.changes_open.read()).then(|| home::ChangesModal { p, state }.into_element()))
         .child(crate::splash::Splash {
             p,
             visible: *state.splash.read(),

@@ -15,7 +15,7 @@ repository = "https://github.com/Doteuu-Graphics/Doteuu_Launcher"
 [workspace.dependencies]
 dl-core = { path = "crates/dl-core" }
 # UI stack decision D-L1: Freya, pinned to an exact version (0.x API changes between minors).
-freya = { version = "=0.5.4", features = ["borderless", "titlebar", "markdown"] }
+freya = { version = "=0.5.4", features = ["borderless", "titlebar", "markdown", "engine"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 directories = "6"
@@ -42,6 +42,9 @@ getrandom = "0.3"
 sha1 = "0.10"
 # `archive` entries of client manifests (MANIFEST_V1 §3.2): config folders, packs — L3
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Moving server icons and banners (Core E-017): frames of animated GIF and WebP, decoded one at a
+# time on a worker thread. Pure Rust; only these two formats.
+image = { version = "0.25", default-features = false, features = ["gif", "webp"] }
 
 [profile.release]
 lto = "fat"

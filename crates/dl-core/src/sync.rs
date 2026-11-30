@@ -5,10 +5,15 @@
 //! - Files come from their `sources` in order and must match the size and every listed hash
 //!   (`sha256`/`sha512`). Downloads are cached by hash.
 //! - `enforce` files are kept identical; `initial` files are only placed when missing.
-//! - Files the launcher placed earlier and the manifest dropped, files in `managedDirectories` the
-//!   manifest does not list, and files of switched-off optional groups are **moved** to
-//!   `.dot/removed/<time>/`, never deleted. Protected paths are never touched.
-//! - The launcher's own record of what it placed is `.dot/sync-state.json` in the game folder.
+//! - Older copies of files the launcher placed (a mod the server updated or dropped) are moved to
+//!   `.dot/replaced/<time>/`; only the last `KEEP_REPLACED` updates are kept there.
+//! - The player's own files that had to make room (anything in `managedDirectories` the manifest
+//!   does not list, or a file at a path the manifest now uses) go to `.dot/kept/<time>/` and are
+//!   never deleted. Protected paths are never touched.
+//! - The launcher's own record of what it placed is `.dot/sync-state.json` in the game folder,
+//!   with each file's `meta` name and version, so the next sync can tell what changed
+//!   ("Sodium 0.6.0 → 0.6.1", MANIFEST_V1 §3.4 / E-017). The last changes are kept in
+//!   `.dot/last-changes.json`.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -36,6 +41,8 @@ const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_UNPACKED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// How the state file marks an archive folder
 const ARCHIVE_MARK: &str = "archive:";
+/// How many updates' worth of older files `.dot/replaced` keeps
+pub const KEEP_REPLACED: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SyncError {
@@ -69,6 +76,10 @@ pub struct ManifestFile {
     pub group: Option<String>,
     /// Display name (`meta.name`), when given
     pub name: Option<String>,
+    /// Display version (`meta.version`), when given
+    pub version: Option<String>,
+    /// `origin.projectId`: the same project under another path is an update, not add + remove
+    pub project: Option<String>,
     /// `type: "archive"`: a ZIP unpacked into the folder `path` (§3.2)
     pub archive: bool,
     /// Largest total size the archive may unpack to
@@ -274,6 +285,8 @@ pub fn parse_client_manifest(bytes: &[u8], base: &Location) -> Result<ClientMani
             sync,
             group,
             name: f["meta"]["name"].as_str().map(str::to_owned),
+            version: f["meta"]["version"].as_str().map(str::to_owned),
+            project: f["origin"]["projectId"].as_str().map(str::to_owned),
             archive,
             unpacked_size: f["unpackedSize"].as_u64(),
         });
@@ -301,6 +314,59 @@ pub fn parse_client_manifest(bytes: &[u8], base: &Location) -> Result<ClientMani
 struct SyncState {
     /// path → hash of what was placed (sha256 or sha512 hex)
     files: BTreeMap<String, String>,
+    /// path → what the manifest said about it (older state files have none)
+    #[serde(default)]
+    meta: BTreeMap<String, FileMeta>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct FileMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
+}
+
+/// One file that changed, for the screen
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Change {
+    pub path: String,
+    /// `meta.name`, or the file name
+    pub name: String,
+    /// Version before (updates and removals), when known
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// Version after (additions and updates), when known
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+}
+
+/// What a sync changed in the server's files
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Changes {
+    /// First sync of this game folder: everything is new, there is nothing to compare
+    pub first: bool,
+    pub added: Vec<Change>,
+    pub updated: Vec<Change>,
+    pub removed: Vec<Change>,
+    /// The player's own files moved to `.dot/kept` (never deleted)
+    pub kept_aside: Vec<String>,
+}
+
+impl Changes {
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.updated.is_empty() && self.removed.is_empty() && self.kept_aside.is_empty()
+    }
+}
+
+/// The changes of the last sync that changed anything, with when it happened (Unix seconds)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedChanges {
+    pub at: u64,
+    #[serde(flatten)]
+    pub changes: Changes,
 }
 
 /// Result of one sync, for the screen
@@ -312,6 +378,107 @@ pub struct SyncReport {
     pub removed: Vec<String>,
     /// Dropped from the manifest but changed by the player — left alone
     pub left_changed: Vec<String>,
+    /// What changed, by name and version
+    pub changes: Changes,
+}
+
+/// The last recorded changes of a game folder, if any
+pub fn last_changes(game_dir: &Path) -> Option<SavedChanges> {
+    std::fs::read(game_dir.join(DOT_DIR).join("last-changes.json")).ok().and_then(|b| serde_json::from_slice(&b).ok())
+}
+
+/// The folder for the player's own files that had to make room (never cleaned up)
+pub fn kept_dir(game_dir: &Path) -> PathBuf {
+    game_dir.join(DOT_DIR).join("kept")
+}
+
+fn display_name(path: &str, meta: Option<&FileMeta>) -> String {
+    meta.and_then(|m| m.name.clone())
+        .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).to_owned())
+}
+
+/// Compares what was placed before with what is placed now
+fn diff_states(before: &SyncState, after: &SyncState, first: bool) -> Changes {
+    let mut changes = Changes { first, ..Changes::default() };
+    if first {
+        return changes;
+    }
+    let gone: Vec<&String> = before.files.keys().filter(|p| !after.files.contains_key(*p)).collect();
+    let mut matched: HashSet<&String> = HashSet::new();
+    for (path, hash) in &after.files {
+        let meta = after.meta.get(path);
+        match before.files.get(path) {
+            Some(old) if old == hash => {}
+            Some(_) => changes.updated.push(Change {
+                path: path.clone(),
+                name: display_name(path, meta),
+                from: before.meta.get(path).and_then(|m| m.version.clone()),
+                to: meta.and_then(|m| m.version.clone()),
+            }),
+            None => {
+                // a mod's file name usually carries its version: same project = update
+                let project = meta.and_then(|m| m.project.as_ref());
+                let previous = project.and_then(|id| {
+                    gone.iter()
+                        .find(|p| !matched.contains(*p) && before.meta.get(**p).and_then(|m| m.project.as_ref()) == Some(id))
+                        .copied()
+                });
+                match previous {
+                    Some(old_path) => {
+                        matched.insert(old_path);
+                        changes.updated.push(Change {
+                            path: path.clone(),
+                            name: display_name(path, meta),
+                            from: before.meta.get(old_path).and_then(|m| m.version.clone()),
+                            to: meta.and_then(|m| m.version.clone()),
+                        });
+                    }
+                    None => changes.added.push(Change {
+                        path: path.clone(),
+                        name: display_name(path, meta),
+                        from: None,
+                        to: meta.and_then(|m| m.version.clone()),
+                    }),
+                }
+            }
+        }
+    }
+    for path in gone {
+        if matched.contains(path) {
+            continue;
+        }
+        let meta = before.meta.get(path);
+        changes.removed.push(Change {
+            path: path.clone(),
+            name: display_name(path, meta),
+            from: meta.and_then(|m| m.version.clone()),
+            to: None,
+        });
+    }
+    changes
+}
+
+/// A new, unused folder `<base>/<millis>` (a suffix when two syncs share a millisecond)
+fn stamped_dir(base: &Path) -> PathBuf {
+    let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let mut dir = base.join(format!("{millis:015}"));
+    let mut n = 1;
+    while dir.exists() {
+        dir = base.join(format!("{millis:015}-{n}"));
+        n += 1;
+    }
+    dir
+}
+
+/// Keeps the newest `keep` folders in `.dot/replaced` and deletes the rest
+fn prune_replaced(dot: &Path, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(dot.join("replaced")) else { return };
+    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    dirs.sort();
+    let extra = dirs.len().saturating_sub(keep);
+    for old in dirs.into_iter().take(extra) {
+        let _ = std::fs::remove_dir_all(old);
+    }
 }
 
 fn file_hash(path: &Path, want: &Reference) -> Option<String> {
@@ -347,9 +514,13 @@ pub fn apply(
 ) -> Result<SyncReport, SyncError> {
     let dot = game_dir.join(DOT_DIR);
     let state_path = dot.join("sync-state.json");
-    let previous: SyncState = std::fs::read(&state_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let removed_dir = dot.join("removed").join(stamp.to_string());
+    let previous_bytes = std::fs::read(&state_path).ok();
+    let first = previous_bytes.is_none();
+    let previous: SyncState = previous_bytes.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    // older copies of what we placed, and the player's own files that had to make room
+    let replaced_dir = stamped_dir(&dot.join("replaced"));
+    let kept_dir = stamped_dir(&kept_dir(game_dir));
+    let placed_before = |path: &str| previous.files.keys().any(|p| p.eq_ignore_ascii_case(path));
     let protected = |p: &str| {
         DEFAULT_PROTECTED.iter().any(|x| pattern_matches(x, p)) || manifest.protected.iter().any(|x| pattern_matches(x, p))
     };
@@ -451,7 +622,12 @@ pub fn apply(
     }
     for rel in &to_remove {
         let from = game_dir.join(rel);
-        let to = removed_dir.join(rel);
+        let to = if placed_before(rel) {
+            replaced_dir.join(rel)
+        } else {
+            report.changes.kept_aside.push(rel.clone());
+            kept_dir.join(rel)
+        };
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).map_err(|e| io(e, parent))?;
         }
@@ -470,7 +646,7 @@ pub fn apply(
             let limit = f.unpacked_size.unwrap_or(MAX_UNPACKED_BYTES).min(MAX_UNPACKED_BYTES);
             check_zip(bytes, limit).map_err(|m| invalid(format!("{}: {m}", f.path)))?;
             if target.exists() {
-                let aside = removed_dir.join(&f.path);
+                let aside = if placed_before(&f.path) { replaced_dir.join(&f.path) } else { kept_dir.join(&f.path) };
                 if let Some(parent) = aside.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| io(e, parent))?;
                 }
@@ -484,7 +660,12 @@ pub fn apply(
             }
             // an older version the player had is kept aside, never overwritten silently
             if target.is_file() {
-                let aside = removed_dir.join(&f.path);
+                let aside = if placed_before(&f.path) {
+                    replaced_dir.join(&f.path)
+                } else {
+                    report.changes.kept_aside.push(f.path.clone());
+                    kept_dir.join(&f.path)
+                };
                 if let Some(parent) = aside.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| io(e, parent))?;
                 }
@@ -500,6 +681,10 @@ pub fn apply(
         if f.sync == SyncPolicy::Enforce {
             let mark = if f.archive { ARCHIVE_MARK } else { "" };
             state.files.insert(f.path.clone(), format!("{mark}{}", wanted_hash(&f.reference)));
+            state.meta.insert(
+                f.path.clone(),
+                FileMeta { name: f.name.clone(), version: f.version.clone(), project: f.project.clone() },
+            );
         }
     }
 
@@ -507,6 +692,16 @@ pub fn apply(
     std::fs::create_dir_all(&dot).map_err(|e| io(e, &dot))?;
     let text = serde_json::to_vec_pretty(&state).expect("state serializes");
     std::fs::write(&state_path, text).map_err(|e| io(e, &state_path))?;
+    let kept_aside = std::mem::take(&mut report.changes.kept_aside);
+    report.changes = diff_states(&previous, &state, first);
+    report.changes.kept_aside = kept_aside;
+    if !report.changes.is_empty() || first {
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let saved = SavedChanges { at, changes: report.changes.clone() };
+        let path = dot.join("last-changes.json");
+        let _ = std::fs::write(&path, serde_json::to_vec_pretty(&saved).expect("changes serialize"));
+    }
+    prune_replaced(&dot, KEEP_REPLACED);
     Ok(report)
 }
 
@@ -674,6 +869,10 @@ mod tests {
         let r = apply(&dirs, &game, &v1, &groups, &|_, _| {}, &AtomicBool::new(false)).unwrap();
         assert_eq!(r.placed, 3);
         assert_eq!(r.removed, vec!["mods/players-own.jar".to_owned()]);
+        assert!(r.changes.first);
+        // the player's own mod is kept, never deleted
+        assert_eq!(r.changes.kept_aside, vec!["mods/players-own.jar".to_owned()]);
+        assert_eq!(walk(&game.join(".dot/kept")), 1);
         assert!(!game.join("shaderpacks/s.zip").exists());
         assert_eq!(std::fs::read(game.join("saves/w/level.dat")).unwrap(), b"world");
 
@@ -695,9 +894,49 @@ mod tests {
         assert_eq!(std::fs::read(game.join("mods/a.jar")).unwrap(), b"mod-a v2");
         assert!(!game.join("mods/b.jar").exists());
         assert!(r.removed.contains(&"mods/b.jar".to_owned()));
-        // nothing is deleted: moved files are kept under .dot/removed
-        let kept: usize = walk(&game.join(".dot/removed"));
-        assert!(kept >= 3);
+        assert_eq!(r.changes.updated.len(), 1);
+        assert_eq!(r.changes.removed.len(), 1);
+        // older copies are kept under .dot/replaced
+        assert!(walk(&game.join(".dot/replaced")) >= 2);
+    }
+
+    #[test]
+    fn reports_versions_and_keeps_three_updates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let site = tmp.path().join("site");
+        std::fs::create_dir_all(site.join("objects")).unwrap();
+        let base = Location::File(site.join("client.json"));
+        let dirs = DataDirs::at(tmp.path().join("data"));
+        let game = tmp.path().join("game");
+        let manifest = |n: u32| {
+            let bytes = format!("sodium {n}").into_bytes();
+            std::fs::write(site.join("objects").join(hex::encode(Sha256::digest(&bytes))), &bytes).unwrap();
+            let extra = format!(r#","meta":{{"name":"Sodium","version":"0.6.{n}"}},"origin":{{"provider":"modrinth","projectId":"AANobbMI"}}"#);
+            parse_client_manifest(&manifest_json(&entry(&format!("mods/sodium-0.6.{n}.jar"), &bytes, &extra)), &base).unwrap()
+        };
+        let sync = |m: &ClientManifest| apply(&dirs, &game, m, &HashSet::new(), &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        assert!(sync(&manifest(0)).changes.first);
+        // a new file name for the same project is an update, not add + remove
+        let r = sync(&manifest(1));
+        assert!(r.changes.added.is_empty() && r.changes.removed.is_empty());
+        assert_eq!(
+            r.changes.updated,
+            vec![Change {
+                path: "mods/sodium-0.6.1.jar".into(),
+                name: "Sodium".into(),
+                from: Some("0.6.0".into()),
+                to: Some("0.6.1".into())
+            }]
+        );
+        assert_eq!(last_changes(&game).unwrap().changes, r.changes);
+        // nothing changed: nothing reported, the saved changes stay
+        assert!(sync(&manifest(1)).changes.is_empty());
+        assert_eq!(last_changes(&game).unwrap().changes.updated.len(), 1);
+        for n in 2..7 {
+            sync(&manifest(n));
+        }
+        let kept = std::fs::read_dir(game.join(".dot/replaced")).unwrap().count();
+        assert_eq!(kept, KEEP_REPLACED);
     }
 
     fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {

@@ -91,6 +91,7 @@ pub fn fetch_verified(dirs: &DataDirs, reference: &Reference, limit: u64) -> Res
     let path = cache_path(dirs, key);
     if let Ok(bytes) = std::fs::read(&path) {
         if matches(reference, &bytes) {
+            touch(&path);
             return Ok(bytes);
         }
         let _ = std::fs::remove_file(&path);
@@ -123,6 +124,51 @@ pub fn fetch_verified(dirs: &DataDirs, reference: &Reference, limit: u64) -> Res
 
 fn describe(location: &Location) -> String {
     location.to_string()
+}
+
+/// Download cache entries nobody used for this long are deleted by `prune_cache`
+pub const CACHE_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
+/// `prune_cache` runs at most this often
+const PRUNE_EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Marks a cache entry as used now (its age counts from the last use)
+fn touch(path: &std::path::Path) {
+    if let Ok(file) = std::fs::File::options().write(true).open(path) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
+}
+
+/// Deletes downloaded files (mods, manifests, pinned images) not used for `CACHE_MAX_AGE`.
+/// They are copies: a server that still lists one gets it again when needed. Runs at most once
+/// a day and returns how many files went.
+pub fn prune_cache(dirs: &DataDirs) -> usize {
+    let root = dirs.root().join("cache").join("objects");
+    let marker = dirs.root().join("cache").join(".last-prune");
+    let now = std::time::SystemTime::now();
+    let recently = std::fs::metadata(&marker)
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age < PRUNE_EVERY));
+    if recently || !root.is_dir() {
+        return 0;
+    }
+    let mut removed = 0;
+    for shard in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+        for entry in std::fs::read_dir(shard.path()).into_iter().flatten().flatten() {
+            let old = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age > CACHE_MAX_AGE));
+            if old && std::fs::remove_file(entry.path()).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    if let Some(parent) = marker.parent()
+        && std::fs::create_dir_all(parent).is_ok()
+    {
+        let _ = std::fs::write(&marker, b"");
+    }
+    removed
 }
 
 #[cfg(test)]
@@ -181,6 +227,29 @@ mod tests {
         // the next fetch brings the new link image and keeps it
         assert_eq!(fetch_image(&dirs, &link).unwrap(), b"banner v2");
         assert_eq!(cached_image(&dirs, &link).unwrap(), b"banner v2");
+    }
+
+    #[test]
+    fn prunes_only_old_cache_entries_once_a_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = DataDirs::at(dir.path().join("data"));
+        let file = dir.path().join("mod.jar");
+        std::fs::write(&file, b"old mod").unwrap();
+        let old = reference_for(file.clone(), b"old mod");
+        fetch_verified(&dirs, &old, MAX_IMAGE_BYTES).unwrap();
+        std::fs::write(&file, b"new mod").unwrap();
+        let new = reference_for(file, b"new mod");
+        fetch_verified(&dirs, &new, MAX_IMAGE_BYTES).unwrap();
+        // the old one was last used long ago
+        let old_path = cache_path(&dirs, cache_key(&old).unwrap());
+        let long_ago = std::time::SystemTime::now() - CACHE_MAX_AGE - std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&old_path).unwrap().set_modified(long_ago).unwrap();
+        assert_eq!(prune_cache(&dirs), 1);
+        assert!(!old_path.exists());
+        assert!(cache_path(&dirs, cache_key(&new).unwrap()).exists());
+        // not again the same day
+        std::fs::File::options().write(true).open(cache_path(&dirs, cache_key(&new).unwrap())).unwrap().set_modified(long_ago).unwrap();
+        assert_eq!(prune_cache(&dirs), 0);
     }
 
     #[test]

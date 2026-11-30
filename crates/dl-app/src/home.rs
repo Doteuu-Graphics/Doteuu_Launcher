@@ -60,7 +60,13 @@ pub struct FadeImage {
     pub fallback: Fallback,
     pub decode: (f32, f32),
     pub reduce_motion: bool,
+    /// A moving image (GIF, WebP) plays; false shows its first frame (hidden, game running,
+    /// "움직임 줄이기")
+    pub animate: bool,
 }
+
+/// Largest frame of a moving banner (Core E-017 recommends 1280×720)
+const ANIMATED_MAX: (f32, f32) = (1280., 720.);
 
 /// How long one image takes to dissolve into the next
 const DISSOLVE_MS: u64 = 1200;
@@ -70,6 +76,14 @@ const DISSOLVE_MS: u64 = 1200;
 struct Decoded {
     id: u64,
     handle: ImageHandle,
+    /// The source has more frames (played by `anim::Player` once it is on top)
+    animated: Option<Bytes>,
+}
+
+/// The animation playing on the top layer
+struct Playing {
+    id: u64,
+    player: crate::anim::Player,
 }
 
 /// How many decoded images one `FadeImage` keeps, so a slideshow does not decode again
@@ -94,6 +108,9 @@ impl Component for FadeImage {
         let mut decoded = use_state(Vec::<Decoded>::new);
         let mut wanted = use_state(|| None::<u64>);
         let scope = use_hook(current_scope_id);
+        // the frame now shown for a moving image on the top layer
+        let mut live = use_state(|| None::<(u64, ImageHandle)>);
+        let mut playing = use_state(|| None::<Playing>);
         let anim = use_animation(move |_| {
             AnimNum::new(0., 1.).time(if reduce { 1 } else { DISSOLVE_MS }).ease(Ease::InOut)
         });
@@ -119,7 +136,8 @@ impl Component for FadeImage {
                     let Ok((image, bytes)) = source.load(Some(size), SamplingMode::default()).await else {
                         return;
                     };
-                    let item = Decoded { id: picture.id, handle: ImageHandle::new(image, bytes) };
+                    let animated = crate::anim::is_animated(&picture.bytes).then(|| picture.bytes.clone());
+                    let item = Decoded { id: picture.id, handle: ImageHandle::new(image, bytes), animated };
                     {
                         let mut list = decoded.write();
                         list.retain(|d| d.id != item.id);
@@ -135,7 +153,52 @@ impl Component for FadeImage {
                 scope,
             );
         });
-        let (under, over) = layers.read().clone();
+        // play the top image if it moves; pause it (keeping the frame) when it should not
+        let top = layers.read().1.as_ref().map(|d| (d.id, d.animated.clone()));
+        let max = (decode.0.min(ANIMATED_MAX.0), decode.1.min(ANIMATED_MAX.1));
+        use_side_effect_with_deps(&(top.as_ref().map(|t| t.0), self.animate), move |(id, animate)| {
+            let current = playing.peek().as_ref().map(|p| p.id);
+            if current.is_some() && current != *id {
+                playing.set(None);
+                live.set(None);
+            }
+            if let Some(p) = &*playing.peek() {
+                p.player.set_paused(!*animate);
+                return;
+            }
+            let Some((id, Some(bytes))) = layers.peek().1.as_ref().map(|d| (d.id, d.animated.clone())) else { return };
+            if !*animate {
+                return;
+            }
+            let (tx, mut rx) = futures_channel::mpsc::unbounded::<crate::anim::Frame>();
+            let player = crate::anim::Player::start(bytes, (max.0.round() as u32, max.1.round() as u32), move |f| {
+                tx.unbounded_send(f).is_ok()
+            });
+            playing.set(Some(Playing { id, player }));
+            spawn_in_scope(
+                async move {
+                    use futures_util::StreamExt;
+                    while let Some(frame) = rx.next().await {
+                        let handle = ImageHandle::from_rgba(
+                            frame.width,
+                            frame.height,
+                            frame.pixels,
+                            freya::engine::prelude::AlphaType::Unpremul,
+                        );
+                        if let Some(handle) = handle {
+                            live.set(Some((id, handle)));
+                        }
+                    }
+                },
+                scope,
+            );
+        });
+        let (under, mut over) = layers.read().clone();
+        if let (Some(o), Some((id, frame))) = (over.as_mut(), &*live.read())
+            && o.id == *id
+        {
+            o.handle = frame.clone();
+        }
         let running = *anim.is_running().read();
         let opacity = if *anim.has_run_yet().read() { anim.get().value() } else { 0. };
         let (p, fallback) = (self.p, self.fallback.clone());
@@ -404,7 +467,14 @@ impl Component for Hero {
             .width(Size::fill())
             .spacing(10.)
             // the icon sits above the name, on the same left edge
-            .child(server_icon(p, &server.name, state.icons.read().get(&server.id).cloned(), ICON_SIZE, reduce))
+            .child(server_icon(
+                p,
+                &server.name,
+                state.icons.read().get(&server.id).cloned(),
+                ICON_SIZE,
+                reduce,
+                state.motion_allowed(),
+            ))
             .child(
                 rect()
                     .horizontal()
@@ -516,6 +586,7 @@ fn play_area(p: Palette, state: AppState, server: Server) -> Element {
         move |_| crate::play::start(state, server.clone(), cancel.clone())
     };
     let groups = state.options.read().get(&server.id).cloned().unwrap_or_default();
+    let server_id = server.id.clone();
     let toggles = groups.into_iter().map(move |(g, on)| {
         let server_id = server.id.clone();
         let mut options = state.options;
@@ -556,7 +627,7 @@ fn play_area(p: Palette, state: AppState, server: Server) -> Element {
                 }))
                 .children(toggles),
         )
-        .child(progress_panel(p, state, &current, cancel))
+        .child(progress_panel(p, state, &server_id, &current, cancel))
         .into_element()
 }
 
@@ -564,13 +635,42 @@ fn play_area(p: Palette, state: AppState, server: Server) -> Element {
 fn progress_panel(
     p: Palette,
     state: AppState,
+    server_id: &str,
     current: &PlayState,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Element {
+    let saved = state.changes.read().get(server_id).cloned();
+    let mut changes_open = state.changes_open;
+    let changes_line = |saved: &dl_core::sync::SavedChanges, prefix: &str| {
+        rect()
+            .width(Size::fill())
+            .horizontal()
+            .content(Content::Flex)
+            .cross_align(Alignment::Center)
+            .spacing(8.)
+            .on_press(move |_| changes_open.set(true))
+            .child(
+                label()
+                    .text(format!("{prefix}{}", summarize(&saved.changes)))
+                    .font_size(12.5)
+                    .color(p.text)
+                    .width(Size::flex(1.))
+                    .max_lines(1),
+            )
+            .child(label().text(format!("{} · 자세히", ago(saved.at))).font_size(12.).color(p.key_text).max_lines(1))
+            .into_element()
+    };
     // (text, detail on the right, text colour, bar: None = no bar, Some(None) = working, Some(Some(f)) = done f)
     let (text, detail, color, bar): (String, Option<String>, Color, Option<Option<f32>>) = match current {
         PlayState::Idle => {
-            return rect().width(Size::px(PROGRESS_WIDTH)).height(Size::px(PROGRESS_HEIGHT)).into_element();
+            // the reserved room stays empty, or quietly offers the last update of this server
+            return rect()
+                .width(Size::px(PROGRESS_WIDTH))
+                .height(Size::px(PROGRESS_HEIGHT))
+                .padding(Gaps::new(0., 10., 0., 16.))
+                .main_align(Alignment::Center)
+                .children(saved.as_ref().map(|s| changes_line(s, "최근 업데이트 · ")))
+                .into_element();
         }
         PlayState::Checking => ("서버 구성과 게임 파일을 확인하는 중".into(), None, p.text, Some(None)),
         PlayState::Downloading { done, total } => (
@@ -637,10 +737,162 @@ fn progress_panel(
                         )
                         .children(detail.map(|d| label().text(d).font_size(12.5).color(p.muted).max_lines(1))),
                 )
-                .children(bar.map(|fraction| ProgressBar { p, fraction }.into_element())),
+                .children(match (current, &saved) {
+                    // right after a sync that changed something: what changed, instead of a full bar
+                    (PlayState::Started | PlayState::Waiting(_), Some(s)) if just_now(s.at) => Some(changes_line(s, "바뀐 것 · ")),
+                    _ => bar.map(|fraction| ProgressBar { p, fraction }.into_element()),
+                }),
         )
         .child(action)
         .into_element()
+}
+
+/// "Sodium 0.6.1 → 0.6.2 외 2개"
+fn summarize(c: &dl_core::sync::Changes) -> String {
+    let total = c.updated.len() + c.added.len() + c.removed.len();
+    let first = if let Some(u) = c.updated.first() {
+        match (&u.from, &u.to) {
+            (Some(a), Some(b)) => format!("{} {a} → {b}", u.name),
+            _ => format!("{} 업데이트", u.name),
+        }
+    } else if let Some(a) = c.added.first() {
+        format!("{} 추가", a.name)
+    } else if let Some(r) = c.removed.first() {
+        format!("{} 제거", r.name)
+    } else {
+        return format!("내 파일 {}개를 보관 폴더로 옮겼어요", c.kept_aside.len());
+    };
+    if total > 1 { format!("{first} 외 {}개", total - 1) } else { first }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn just_now(at: u64) -> bool {
+    now_secs().saturating_sub(at) < 10 * 60
+}
+
+fn ago(at: u64) -> String {
+    let s = now_secs().saturating_sub(at);
+    match s {
+        0..60 => "방금".into(),
+        60..3600 => format!("{}분 전", s / 60),
+        3600..86_400 => format!("{}시간 전", s / 3600),
+        _ => format!("{}일 전", s / 86_400),
+    }
+}
+
+/// What the last sync of the chosen server changed, in full
+#[derive(PartialEq)]
+pub struct ChangesModal {
+    pub p: Palette,
+    pub state: AppState,
+}
+
+impl Component for ChangesModal {
+    fn render(&self) -> impl IntoElement {
+        let p = self.p;
+        let state = self.state;
+        let (opacity, offset) = use_enter(state.settings.read().reduce_motion);
+        let mut open = state.changes_open;
+        let server = state.chosen();
+        let saved = server.as_ref().and_then(|s| state.changes.read().get(&s.id).cloned());
+        let section = |title: &'static str, rows: Vec<(String, String)>| {
+            (!rows.is_empty()).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .spacing(6.)
+                    .child(label().text(format!("{title} {}", rows.len())).font_size(13.).font_weight(FontWeight::SEMI_BOLD).color(p.muted))
+                    .children(rows.into_iter().map(|(name, detail)| {
+                        rect()
+                            .width(Size::fill())
+                            .horizontal()
+                            .content(Content::Flex)
+                            .spacing(10.)
+                            .padding(Gaps::new_symmetric(8., 12.))
+                            .corner_radius(10.)
+                            .background(p.surface_2)
+                            .child(label().text(name).color(p.text).width(Size::flex(1.)).max_lines(1))
+                            .child(label().text(detail).font_size(12.5).color(p.muted).max_lines(1))
+                            .into_element()
+                    }))
+                    .into_element()
+            })
+        };
+        let version = |v: &Option<String>| v.clone().unwrap_or_else(|| "?".into());
+        let body: Vec<Element> = match &saved {
+            None => vec![label().text("아직 바뀐 내용이 없어요.").color(p.muted).into_element()],
+            Some(s) => {
+                let c = &s.changes;
+                [
+                    section("업데이트", c.updated.iter().map(|u| (u.name.clone(), format!("{} → {}", version(&u.from), version(&u.to)))).collect()),
+                    section("추가", c.added.iter().map(|a| (a.name.clone(), a.to.clone().unwrap_or_default())).collect()),
+                    section("제거", c.removed.iter().map(|r| (r.name.clone(), r.from.clone().unwrap_or_default())).collect()),
+                    section("보관 폴더로 옮긴 내 파일", c.kept_aside.iter().map(|k| (k.clone(), String::new())).collect()),
+                ]
+                .into_iter()
+                .flatten()
+                .collect()
+            }
+        };
+        let kept = saved.as_ref().is_some_and(|s| !s.changes.kept_aside.is_empty());
+        let server_id = server.as_ref().map(|s| s.id.clone()).unwrap_or_default();
+        rect()
+            .position(Position::new_absolute().top(0.).left(0.))
+            .width(Size::fill())
+            .height(Size::fill())
+            .layer(20)
+            .background(p.bg.with_a(170))
+            .main_align(Alignment::Center)
+            .cross_align(Alignment::Center)
+            .on_press(move |_| open.set(false))
+            .child(
+                rect()
+                    .width(Size::px(560.))
+                    .max_height(Size::percent(80.))
+                    .corner_radius(22.)
+                    .background(p.surface)
+                    .padding(Gaps::new_all(20.))
+                    .spacing(14.)
+                    .opacity(opacity)
+                    .offset_y(offset)
+                    .on_press(|e: Event<PressEventData>| e.stop_propagation())
+                    .child(
+                        rect()
+                            .width(Size::fill())
+                            .horizontal()
+                            .content(Content::Flex)
+                            .cross_align(Alignment::Center)
+                            .spacing(8.)
+                            .child(
+                                rect()
+                                    .width(Size::flex(1.))
+                                    .spacing(2.)
+                                    .child(label().text("바뀐 내용").font_size(20.).font_weight(FontWeight::BOLD).color(p.text))
+                                    .children(saved.as_ref().map(|s| {
+                                        label()
+                                            .text(format!("{} · 서버 관리자가 바꾼 모드와 설정", ago(s.at)))
+                                            .font_size(12.5)
+                                            .color(p.muted)
+                                    })),
+                            )
+                            .children(kept.then(|| {
+                                GlassButton {
+                                    p,
+                                    text: "보관 폴더 열기",
+                                    on_press: EventHandler::new(move |_| {
+                                        let game = dl_core::game::GameDirs::new(&crate::boot().dirs).instance(&server_id);
+                                        crate::app::open_folder(&dl_core::sync::kept_dir(&game));
+                                    }),
+                                }
+                                .into_element()
+                            }))
+                            .child(GlassButton { p, text: "닫기", on_press: EventHandler::new(move |_| open.set(false)) }),
+                    )
+                    .child(ScrollView::new().width(Size::fill()).max_height(Size::px(440.)).child(rect().width(Size::fill()).spacing(14.).children(body))),
+            )
+    }
 }
 
 /// A thin bar: filled to `fraction`, or a moving segment while the amount is unknown
@@ -1219,6 +1471,7 @@ impl Component for PickerRow {
                 state.icons.read().get(&s.id).cloned(),
                 40.,
                 state.settings.read().reduce_motion,
+                state.motion_allowed(),
             ))
             .child(
                 rect()
@@ -1263,7 +1516,7 @@ impl Component for PickerRow {
 
 /// The chosen server's background slide behind every page, dissolving into the next one
 /// (MANIFEST_V1 §7.8)
-pub fn backdrop(p: Palette, banner: Option<Bytes>, reduce_motion: bool) -> Element {
+pub fn backdrop(p: Palette, banner: Option<Bytes>, reduce_motion: bool, animate: bool) -> Element {
     rect()
         .position(Position::new_absolute().top(0.).left(0.))
         .width(Size::fill())
@@ -1275,12 +1528,13 @@ pub fn backdrop(p: Palette, banner: Option<Bytes>, reduce_motion: bool) -> Eleme
             fallback: Fallback::Gradient,
             decode: (1920., 1080.),
             reduce_motion,
+            animate: animate && !reduce_motion,
         })
         .into_element()
 }
 
 /// A server icon (or its first letter on a key-coloured tile); a newer icon fades in
-pub fn server_icon(p: Palette, name: &str, icon: Option<Bytes>, size: f32, reduce_motion: bool) -> Element {
+pub fn server_icon(p: Palette, name: &str, icon: Option<Bytes>, size: f32, reduce_motion: bool, animate: bool) -> Element {
     rect()
         .width(Size::px(size))
         .height(Size::px(size))
@@ -1292,6 +1546,7 @@ pub fn server_icon(p: Palette, name: &str, icon: Option<Bytes>, size: f32, reduc
             fallback: Fallback::Letter(name.chars().next().map(String::from).unwrap_or_default(), size * 0.45),
             decode: (size * 2., size * 2.),
             reduce_motion,
+            animate: animate && !reduce_motion,
         })
         .into_element()
 }

@@ -103,6 +103,10 @@ pub fn start(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
         }
     });
     let flag = cancel.clone();
+    let server_id = server.id.clone();
+    // what the sync changed, handed back next to the result
+    let changes: Arc<std::sync::Mutex<Option<sync::Changes>>> = Arc::default();
+    let changes_out = changes.clone();
     background(
         move || -> Result<(), PlayError> {
             let dirs = &boot().dirs;
@@ -126,7 +130,10 @@ pub fn start(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
                     let _ = tx.unbounded_send(PlayState::Syncing { done, total });
                 }
             };
-            sync::apply(dirs, &game_dir, &manifest, &groups, &sync_progress, &flag).map_err(PlayError::Sync)?;
+            let report = sync::apply(dirs, &game_dir, &manifest, &groups, &sync_progress, &flag).map_err(PlayError::Sync)?;
+            if let Ok(mut out) = changes_out.lock() {
+                *out = Some(report.changes);
+            }
             let account = account.ok_or(PlayError::NoAccount)?;
             let _ = tx.unbounded_send(PlayState::SigningIn);
             let client_id = auth::client_id().ok_or(PlayError::Account(AccountError::Auth(AuthError::NotConfigured)))?;
@@ -155,6 +162,12 @@ pub fn start(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
         },
         move |result| {
             cancel.store(false, Ordering::Relaxed);
+            let changed = changes.lock().ok().and_then(|mut c| c.take()).filter(|c| !c.is_empty() && !c.first);
+            if let Some(changes) = changed {
+                let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                let mut all = state.changes;
+                all.write().insert(server_id, sync::SavedChanges { at, changes });
+            }
             if result.is_ok() && hide {
                 // "게임 중 런처 숨기기": get out of the way while the game runs
                 let platform = Platform::get();

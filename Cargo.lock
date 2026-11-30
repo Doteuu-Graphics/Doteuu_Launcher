@@ -1109,6 +1109,7 @@ dependencies = [
  "freya",
  "futures-channel",
  "futures-util",
+ "image",
  "webbrowser",
 ]
 
