@@ -187,6 +187,28 @@ mod tests {
         out
     }
 
+    /// A real moving WebP (e.g. one the Publisher made from a video): `DLT_WEBP=<file>`
+    #[test]
+    #[ignore]
+    fn plays_a_real_webp() {
+        let path = std::env::var("DLT_WEBP").expect("DLT_WEBP");
+        let bytes = std::fs::read(path).unwrap();
+        assert!(is_animated(&bytes));
+        let (tx, rx) = std::sync::mpsc::channel::<Frame>();
+        let started = Instant::now();
+        let _player = Player::start(Bytes::from(bytes), (1280, 720), move |f| tx.send(f).is_ok());
+        let mut frames = 0;
+        while let Ok(f) = rx.recv_timeout(Duration::from_secs(5)) {
+            assert!(f.width <= 1280 && f.height <= 720);
+            frames += 1;
+            if frames == 30 {
+                break;
+            }
+        }
+        assert_eq!(frames, 30);
+        eprintln!("30 frames in {:?}", started.elapsed());
+    }
+
     #[test]
     fn tells_animated_from_still() {
         assert!(is_animated(&gif(3)));
