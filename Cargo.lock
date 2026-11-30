@@ -1101,7 +1101,7 @@ dependencies = [
 
 [[package]]
 name = "dl-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "dl-core",
@@ -1115,7 +1115,7 @@ dependencies = [
 
 [[package]]
 name = "dl-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "directories",
  "getrandom 0.3.4",
