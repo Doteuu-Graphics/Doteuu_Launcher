@@ -106,6 +106,35 @@ pub struct ClientManifest {
     pub optional_groups: Vec<OptionalGroup>,
     pub managed: Vec<String>,
     pub protected: Vec<String>,
+    /// In-game server list (§6.5). `None` when the manifest has no `serverList`: leave `servers.dat` alone.
+    pub server_list: Option<Vec<crate::servers_dat::ServerEntry>>,
+}
+
+/// `serverList` (MANIFEST_V1 §6.5): at most 16, unique addresses, no spaces in an address
+fn server_list(doc: &serde_json::Value) -> Result<Option<Vec<crate::servers_dat::ServerEntry>>, SyncError> {
+    let Some(list) = doc.get("serverList") else { return Ok(None) };
+    let items = list.as_array().ok_or_else(|| invalid("serverList is not a list"))?;
+    if items.len() > 16 {
+        return Err(invalid("serverList has more than 16 servers"));
+    }
+    let mut out: Vec<crate::servers_dat::ServerEntry> = Vec::new();
+    for s in items {
+        let name = s["name"].as_str().map(str::trim).filter(|n| !n.is_empty() && n.chars().count() <= 64);
+        let address = s["address"].as_str().filter(|a| !a.is_empty() && a.len() <= 255 && !a.chars().any(|c| c.is_whitespace() || c.is_control()));
+        let (Some(name), Some(address)) = (name, address) else {
+            return Err(invalid("serverList: bad name or address"));
+        };
+        if out.iter().any(|e| e.address.eq_ignore_ascii_case(address)) {
+            return Err(invalid(format!("serverList: {address} twice")));
+        }
+        let resource_pack = match s["resourcePack"].as_str() {
+            Some("enabled") => Some(true),
+            Some("disabled") => Some(false),
+            _ => None,
+        };
+        out.push(crate::servers_dat::ServerEntry { name: name.to_owned(), address: address.to_owned(), resource_pack });
+    }
+    Ok(Some(out))
 }
 
 const RESERVED: [&str; 22] = [
@@ -306,6 +335,7 @@ pub fn parse_client_manifest(bytes: &[u8], base: &Location) -> Result<ClientMani
         optional_groups: groups,
         managed,
         protected,
+        server_list: server_list(&doc)?,
     })
 }
 
@@ -702,6 +732,9 @@ pub fn apply(
         let _ = std::fs::write(&path, serde_json::to_vec_pretty(&saved).expect("changes serialize"));
     }
     prune_replaced(&dot, KEEP_REPLACED);
+    if let Some(list) = &manifest.server_list {
+        crate::servers_dat::merge(game_dir, &dot, list).map_err(|e| io(e, &game_dir.join("servers.dat")))?;
+    }
     Ok(report)
 }
 
@@ -830,6 +863,20 @@ mod tests {
         assert!(bad(r#"{"path":"mods/a.jar","size":1,"hashes":{"sha1":"00"},"sources":[{"url":"x"}]}"#));
         assert!(bad(r#"{"path":"mods/a.jar","size":1,"hashes":{"sha256":"00"},"sources":[{"url":"http://x/a"}]}"#));
         assert!(!bad(&entry("mods/a.jar", b"a", "")));
+    }
+
+    #[test]
+    fn reads_the_server_list() {
+        let base = Location::File(PathBuf::from("/m/client.json"));
+        let with = |list: &str| {
+            let text = String::from_utf8(manifest_json("")).unwrap().replacen("\"files\"", &format!("\"serverList\":{list},\"files\""), 1);
+            parse_client_manifest(text.as_bytes(), &base)
+        };
+        let m = with(r#"[{"name":"도트","address":"play.example.com","resourcePack":"enabled"}]"#).unwrap();
+        assert_eq!(m.server_list.unwrap()[0].resource_pack, Some(true));
+        assert!(parse_client_manifest(&manifest_json(""), &base).unwrap().server_list.is_none());
+        assert!(with(r#"[{"name":"a","address":"x.example"},{"name":"b","address":"X.example"}]"#).is_err());
+        assert!(with(r#"[{"name":"a","address":"has space"}]"#).is_err());
     }
 
     /// A local "server": manifest and objects in a folder; sync into a game folder
