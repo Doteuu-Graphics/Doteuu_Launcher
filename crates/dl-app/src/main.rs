@@ -8,6 +8,8 @@ mod notice_view;
 mod pages;
 mod play;
 mod palette;
+mod skin;
+mod skin_page;
 mod splash;
 mod widgets;
 

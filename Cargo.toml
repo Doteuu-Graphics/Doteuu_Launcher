@@ -43,8 +43,10 @@ sha1 = "0.10"
 # `archive` entries of client manifests (MANIFEST_V1 §3.2): config folders, packs — L3
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # Moving server icons and banners (Core E-017): frames of animated GIF and WebP, decoded one at a
-# time on a worker thread. Pure Rust; only these two formats.
-image = { version = "0.25", default-features = false, features = ["gif", "webp"] }
+# time on a worker thread. Pure Rust. PNG reads the player's skin.
+image = { version = "0.25", default-features = false, features = ["gif", "webp", "png"] }
+# Choosing and saving a skin PNG (native file dialogs)
+rfd = "0.17"
 
 [profile.release]
 lto = "fat"

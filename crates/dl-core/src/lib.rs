@@ -14,6 +14,7 @@ pub mod game;
 pub mod notices;
 pub mod paths;
 pub mod settings;
+pub mod skins;
 pub mod status;
 pub mod sync;
 

@@ -17,16 +17,18 @@ use crate::{boot, home, notice_view, pages, palette::Palette};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Home,
+    Skin,
     Settings,
     Account,
 }
 
 impl Page {
-    const TABS: [Page; 2] = [Page::Home, Page::Settings];
+    const TABS: [Page; 3] = [Page::Home, Page::Skin, Page::Settings];
 
     fn label(self) -> &'static str {
         match self {
             Page::Home => "서버",
+            Page::Skin => "스킨",
             Page::Settings => "설정",
             Page::Account => "계정",
         }
@@ -126,6 +128,8 @@ pub struct AppState {
     pub picker_open: State<bool>,
     /// Signed-in Microsoft accounts (names only; tokens are in the OS credential store)
     pub accounts: State<dl_core::accounts::AccountList>,
+    /// Each account's skin (by profile UUID), for the face on the account chip and the skin page
+    pub skins: State<HashMap<String, crate::skin::SkinPixels>>,
     /// Play button progress (L2)
     pub play: State<crate::play::PlayState>,
     pub play_cancel: State<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -573,6 +577,17 @@ pub fn open_folder(path: &std::path::Path) {
     let _ = std::process::Command::new(program).arg(path).spawn();
 }
 
+/// Opens a file with the system's default app (only ever on a click).
+pub fn open_file(path: &std::path::Path) {
+    #[cfg(target_os = "windows")]
+    let program = "explorer";
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let program = "xdg-open";
+    let _ = std::process::Command::new(program).arg(path).spawn();
+}
+
 /// Opens an https link in the player's browser (only ever on a click).
 pub fn open_link(url: &str) {
     if url.starts_with("https://") {
@@ -598,6 +613,7 @@ pub fn app() -> impl IntoElement {
         notice_images: use_state(HashMap::new),
         picker_open: use_state(|| false),
         accounts: use_state(|| dl_core::accounts::os_store(&boot().dirs).load()),
+        skins: use_state(HashMap::new),
         play: use_state(|| crate::play::PlayState::Idle),
         play_cancel: use_state(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))),
         options: use_state(HashMap::new),
@@ -608,6 +624,7 @@ pub fn app() -> impl IntoElement {
     };
     use_hook(move || {
         reload_servers(state);
+        crate::skin_page::load_skins(state);
         // old downloads nobody used for a month (at most once a day, after start-up)
         background(
             || {
@@ -717,6 +734,7 @@ pub fn app() -> impl IntoElement {
                     }
                     .into_element(),
                     Page::Settings => pages::SettingsPage { p, state }.into_element(),
+                    Page::Skin => crate::skin_page::SkinPage { p, reduce_motion, state }.into_element(),
                     Page::Account => pages::Account { p, reduce_motion, state }.into_element(),
                 }),
         )
@@ -724,6 +742,7 @@ pub fn app() -> impl IntoElement {
             p,
             page: state.page,
             accounts: state.accounts,
+            skins: state.skins,
         })
         .children((*state.picker_open.read()).then(|| home::ServerPicker { p, state }.into_element()))
         .children((*state.changes_open.read()).then(|| home::ChangesModal { p, state }.into_element()))
@@ -739,6 +758,7 @@ struct TopBar {
     p: Palette,
     page: State<Page>,
     accounts: State<dl_core::accounts::AccountList>,
+    skins: State<HashMap<String, crate::skin::SkinPixels>>,
 }
 
 impl Component for TopBar {
@@ -775,7 +795,7 @@ impl Component for TopBar {
                     .main_align(Alignment::End)
                     .cross_align(Alignment::Center)
                     .spacing(6.)
-                    .child(AccountChip { p, page, accounts: self.accounts })
+                    .child(AccountChip { p, page, accounts: self.accounts, skins: self.skins })
                     .child(rect().width(Size::px(10.)))
                     .child(window_button(TitlebarAction::Minimize, |w| w.set_minimized(true)))
                     .child(window_button(TitlebarAction::Maximize, |w| {
@@ -866,6 +886,7 @@ struct AccountChip {
     p: Palette,
     page: State<Page>,
     accounts: State<dl_core::accounts::AccountList>,
+    skins: State<HashMap<String, crate::skin::SkinPixels>>,
 }
 
 impl Component for AccountChip {
@@ -874,6 +895,8 @@ impl Component for AccountChip {
         let mut page = self.page;
         let p = self.p;
         let active = *page.read() == Page::Account;
+        let account = self.accounts.read().active_account().cloned();
+        let skin = account.as_ref().and_then(|a| self.skins.read().get(&a.uuid).cloned());
         rect()
             .horizontal()
             .cross_align(Alignment::Center)
@@ -888,21 +911,10 @@ impl Component for AccountChip {
             .on_pointer_enter(move |_| hover.set(true))
             .on_pointer_leave(move |_| hover.set(false))
             .on_press(move |_| page.set(Page::Account))
-            .child(
-                rect()
-                    .width(Size::px(26.))
-                    .height(Size::px(26.))
-                    .corner_radius(13.)
-                    .background(p.key_soft),
-            )
+            .child(crate::skin::face(p, skin, 26.))
             .child(
                 label()
-                    .text(
-                        self.accounts
-                            .read()
-                            .active_account()
-                            .map_or_else(|| "로그인".to_owned(), |a| a.name.clone()),
-                    )
+                    .text(account.map_or_else(|| "로그인".to_owned(), |a| a.name))
                     .font_size(13.)
                     .color(p.text),
             )

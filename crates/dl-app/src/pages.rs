@@ -79,12 +79,14 @@ impl Component for Account {
         let mut sign_in = use_state(|| SignIn::Idle);
         let cancel = use_state(|| Arc::new(AtomicBool::new(false)));
         let mut accounts = self.state.accounts;
+        let state = self.state;
         let busy = matches!(*sign_in.read(), SignIn::Browser | SignIn::Device { .. } | SignIn::Checking);
 
         let finish = move |result: Result<accounts::AccountList, AccountError>| match result {
             Ok(list) => {
                 let name = list.active_account().map(|a| a.name.clone()).unwrap_or_default();
                 accounts.set(list);
+                crate::skin_page::load_skins(state);
                 sign_in.set(SignIn::Done(name));
             }
             Err(e @ AccountError::Auth(AuthError::NotApproved)) => sign_in.set(SignIn::Waiting(problem_text(&e))),
@@ -183,7 +185,14 @@ impl Component for Account {
                 }
             };
             let sign_out = move |_| match accounts::os_store(&boot().dirs).remove(&uuid) {
-                Ok(list) => accounts.set(list),
+                Ok(list) => {
+                    dl_core::skins::forget(&boot().dirs, &uuid);
+                    let mut skins = state.skins;
+                    let mut map = skins.peek().clone();
+                    map.remove(&uuid);
+                    skins.set(map);
+                    accounts.set(list);
+                }
                 Err(e) => sign_in.set(SignIn::Failed(problem_text(&e))),
             };
             rect()
@@ -192,6 +201,7 @@ impl Component for Account {
                 .content(Content::Flex)
                 .cross_align(Alignment::Center)
                 .spacing(12.)
+                .child(crate::skin::face(p, state.skins.read().get(&a.uuid).cloned(), 32.))
                 .child(label().text(a.name.clone()).font_weight(FontWeight::SEMI_BOLD).color(p.text).width(Size::flex(1.)))
                 .child(if is_active {
                     chip(p, "사용 중", true).into_element()
@@ -260,7 +270,7 @@ fn cancel_button(p: Palette, flag: Arc<AtomicBool>) -> impl IntoElement {
 }
 
 /// A quiet button with text
-fn small_button(p: Palette, text: &'static str, on_press: EventHandler<()>) -> impl IntoElement {
+pub(crate) fn small_button(p: Palette, text: &'static str, on_press: EventHandler<()>) -> impl IntoElement {
     rect()
         .padding(Gaps::new_symmetric(8., 14.))
         .corner_radius(10.)

@@ -1110,6 +1110,7 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "image",
+ "rfd",
  "webbrowser",
 ]
 
