@@ -13,6 +13,7 @@ pub mod fabric;
 pub mod game;
 pub mod notices;
 pub mod paths;
+pub mod options_txt;
 pub mod servers_dat;
 pub mod settings;
 pub mod skins;

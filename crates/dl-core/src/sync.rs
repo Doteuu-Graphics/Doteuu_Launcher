@@ -108,6 +108,32 @@ pub struct ClientManifest {
     pub protected: Vec<String>,
     /// In-game server list (§6.5). `None` when the manifest has no `serverList`: leave `servers.dat` alone.
     pub server_list: Option<Vec<crate::servers_dat::ServerEntry>>,
+    /// Game option keys for `options.txt` (§6.6)
+    pub options: Option<crate::options_txt::GameOptions>,
+}
+
+/// `options` (MANIFEST_V1 §6.6)
+fn game_options(doc: &serde_json::Value) -> Result<Option<crate::options_txt::GameOptions>, SyncError> {
+    use crate::options_txt::{GameOptions, valid_key, valid_value};
+    let Some(o) = doc.get("options") else { return Ok(None) };
+    let group = |name: &str| -> Result<Vec<(String, String)>, SyncError> {
+        let Some(map) = o.get(name) else { return Ok(Vec::new()) };
+        let map = map.as_object().ok_or_else(|| invalid(format!("options.{name} is not an object")))?;
+        map.iter()
+            .map(|(k, v)| match v.as_str() {
+                Some(v) if valid_key(k) && valid_value(v) => Ok((k.clone(), v.to_owned())),
+                _ => Err(invalid(format!("options.{name}: bad key or value {k:?}"))),
+            })
+            .collect()
+    };
+    let out = GameOptions { enforce: group("enforce")?, initial: group("initial")? };
+    if out.enforce.len() + out.initial.len() > 200 {
+        return Err(invalid("options: more than 200 keys"));
+    }
+    if let Some((k, _)) = out.enforce.iter().find(|(k, _)| out.initial.iter().any(|(i, _)| i == k)) {
+        return Err(invalid(format!("options: {k} is in both enforce and initial")));
+    }
+    Ok(Some(out))
 }
 
 /// `serverList` (MANIFEST_V1 §6.5): at most 16, unique addresses, no spaces in an address
@@ -336,6 +362,7 @@ pub fn parse_client_manifest(bytes: &[u8], base: &Location) -> Result<ClientMani
         managed,
         protected,
         server_list: server_list(&doc)?,
+        options: game_options(&doc)?,
     })
 }
 
@@ -732,6 +759,9 @@ pub fn apply(
         let _ = std::fs::write(&path, serde_json::to_vec_pretty(&saved).expect("changes serialize"));
     }
     prune_replaced(&dot, KEEP_REPLACED);
+    if let Some(options) = &manifest.options {
+        crate::options_txt::merge(game_dir, options).map_err(|e| io(e, &game_dir.join("options.txt")))?;
+    }
     if let Some(list) = &manifest.server_list {
         crate::servers_dat::merge(game_dir, &dot, list).map_err(|e| io(e, &game_dir.join("servers.dat")))?;
     }
@@ -877,6 +907,15 @@ mod tests {
         assert!(parse_client_manifest(&manifest_json(""), &base).unwrap().server_list.is_none());
         assert!(with(r#"[{"name":"a","address":"x.example"},{"name":"b","address":"X.example"}]"#).is_err());
         assert!(with(r#"[{"name":"a","address":"has space"}]"#).is_err());
+        // game options (C-5)
+        let opts = |o: &str| {
+            let text = String::from_utf8(manifest_json("")).unwrap().replacen("\"files\"", &format!("\"options\":{o},\"files\""), 1);
+            parse_client_manifest(text.as_bytes(), &base)
+        };
+        let m = opts(r#"{"enforce":{"lang":"ko_kr"},"initial":{"renderDistance":"12"}}"#).unwrap();
+        assert_eq!(m.options.unwrap().enforce, [("lang".to_owned(), "ko_kr".to_owned())]);
+        assert!(opts(r#"{"enforce":{"a:b":"1"}}"#).is_err());
+        assert!(opts(r#"{"enforce":{"lang":"ko_kr"},"initial":{"lang":"en_us"}}"#).is_err());
     }
 
     /// A local "server": manifest and objects in a folder; sync into a game folder
