@@ -240,8 +240,13 @@ impl AccountStore {
 
 /// Shorthand used by the app: a store on the OS credential store for these data folders
 pub fn os_store(dirs: &DataDirs) -> AccountStore {
+    AccountStore::new(dirs, Box::new(os_secrets(dirs)))
+}
+
+/// The OS credential store for these data folders (a test folder gets its own name)
+pub fn os_secrets(dirs: &DataDirs) -> OsSecrets {
     let test_folder = std::env::var_os(crate::paths::DATA_DIR_ENV).map(|_| dirs.root().to_owned());
-    AccountStore::new(dirs, Box::new(OsSecrets::new(test_folder.as_deref())))
+    OsSecrets::new(test_folder.as_deref())
 }
 
 /// For screens: the sign-in result type

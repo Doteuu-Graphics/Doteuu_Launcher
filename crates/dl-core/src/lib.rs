@@ -4,6 +4,7 @@
 //! inside `dl-app` only), so the logic can be tested headless and the UI can be
 //! replaced without touching it.
 
+pub mod app_update;
 pub mod accounts;
 pub mod brand;
 pub mod assets;

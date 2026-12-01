@@ -1119,6 +1119,7 @@ name = "dl-core"
 version = "0.1.1"
 dependencies = [
  "directories",
+ "dot-update",
  "getrandom 0.3.4",
  "hex",
  "keyring",
@@ -1141,6 +1142,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
 dependencies = [
  "libloading",
+]
+
+[[package]]
+name = "dot-update"
+version = "0.1.0"
+source = "git+https://github.com/Doteuu-Graphics/Doteuu_Core?tag=v0.1.0#d2916562bbb4c48a8955af72e4e4d2ffa6eacdd0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

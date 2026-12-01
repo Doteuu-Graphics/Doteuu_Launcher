@@ -6,6 +6,11 @@
 #
 # Repository settings (Settings → Secrets and variables → Actions):
 #   secrets.DL_MS_CLIENT_ID       Microsoft application ID for official builds (not in the source)
+#   secrets.DL_UPDATE_TOKEN        optional, only for a PRIVATE repository: a fine-grained token with
+#                                 read-only Contents access to this repository, built into the app so
+#                                 it can see its own releases (anyone with the app can extract it)
+# The in-app updater looks at this repository's releases (DL_UPDATE_REPO = github.repository), so a
+# fork that runs this workflow updates from its own releases.
 #   vars.DL_DISTRIBUTION_URL      server list this build always follows (optional; players cannot change it)
 #   vars.SIGNPATH_ORGANIZATION_ID SignPath organization; signing is skipped while this is empty
 #   vars.SIGNPATH_PROJECT_SLUG    SignPath project (e.g. Doteuu_Launcher)
@@ -45,6 +50,9 @@ jobs:
       - name: Build (C/C++ runtime linked in, see .cargo/config.toml)
         env:
           DL_MS_CLIENT_ID: ${{ secrets.DL_MS_CLIENT_ID }}
+          # where the launcher looks for its own updates (a fork: the fork)
+          DL_UPDATE_REPO: ${{ github.repository }}
+          DL_UPDATE_TOKEN: ${{ secrets.DL_UPDATE_TOKEN }}
           DL_DISTRIBUTION_URL: ${{ vars.DL_DISTRIBUTION_URL }}
         run: cargo build --release -p dl-app --locked
 
@@ -106,6 +114,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist/release | Out-Null
           Copy-Item target/release/bundle/*.exe, target/release/bundle/*.zip dist/release/
+          # checksums for the in-app updater (it also accepts GitHub's own per-file digest)
+          $sums = Get-ChildItem dist/release -File | ForEach-Object { '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name }
+          [IO.File]::WriteAllLines((Join-Path $PWD 'dist/release/SHA256SUMS.txt'), [string[]]$sums)
           Get-ChildItem dist/release | ForEach-Object { "{0}  {1:N1} MB  {2}" -f $_.Name, ($_.Length / 1MB), (Get-AuthenticodeSignature $_.FullName).Status }
 
       - uses: actions/upload-artifact@v7

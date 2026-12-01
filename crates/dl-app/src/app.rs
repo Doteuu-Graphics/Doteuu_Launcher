@@ -144,6 +144,8 @@ pub struct AppState {
     pub splash: State<bool>,
     /// The first fetch of every server's icon and banner from the web has finished
     pub images_fetched: State<bool>,
+    /// The launcher's own update (version chip, update window)
+    pub update: State<crate::update_view::UpdateUi>,
 }
 
 /// Longest the start screen waits for images that are not kept from an earlier run
@@ -621,10 +623,12 @@ pub fn app() -> impl IntoElement {
         changes_open: use_state(|| false),
         splash: use_state(|| true),
         images_fetched: use_state(|| false),
+        update: use_state(Default::default),
     };
     use_hook(move || {
         reload_servers(state);
         crate::skin_page::load_skins(state);
+        crate::update_view::start_checks(state);
         // old downloads nobody used for a month (at most once a day, after start-up)
         background(
             || {
@@ -743,9 +747,11 @@ pub fn app() -> impl IntoElement {
             page: state.page,
             accounts: state.accounts,
             skins: state.skins,
+            state,
         })
         .children((*state.picker_open.read()).then(|| home::ServerPicker { p, state }.into_element()))
         .children((*state.changes_open.read()).then(|| home::ChangesModal { p, state }.into_element()))
+        .children(state.update.read().open.then(|| crate::update_view::UpdateModal { p, state }.into_element()))
         .child(crate::splash::Splash {
             p,
             visible: *state.splash.read(),
@@ -759,6 +765,7 @@ struct TopBar {
     page: State<Page>,
     accounts: State<dl_core::accounts::AccountList>,
     skins: State<HashMap<String, crate::skin::SkinPixels>>,
+    state: AppState,
 }
 
 impl Component for TopBar {
@@ -795,6 +802,7 @@ impl Component for TopBar {
                     .main_align(Alignment::End)
                     .cross_align(Alignment::Center)
                     .spacing(6.)
+                    .child(crate::update_view::VersionChip { p, state: self.state })
                     .child(AccountChip { p, page, accounts: self.accounts, skins: self.skins })
                     .child(rect().width(Size::px(10.)))
                     .child(window_button(TitlebarAction::Minimize, |w| w.set_minimized(true)))

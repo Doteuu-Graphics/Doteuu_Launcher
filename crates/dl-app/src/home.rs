@@ -765,7 +765,7 @@ fn summarize(c: &dl_core::sync::Changes) -> String {
     if total > 1 { format!("{first} 외 {}개", total - 1) } else { first }
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
@@ -773,7 +773,7 @@ fn just_now(at: u64) -> bool {
     now_secs().saturating_sub(at) < 10 * 60
 }
 
-fn ago(at: u64) -> String {
+pub(crate) fn ago(at: u64) -> String {
     let s = now_secs().saturating_sub(at);
     match s {
         0..60 => "방금".into(),
@@ -897,9 +897,9 @@ impl Component for ChangesModal {
 
 /// A thin bar: filled to `fraction`, or a moving segment while the amount is unknown
 #[derive(PartialEq)]
-struct ProgressBar {
-    p: Palette,
-    fraction: Option<f32>,
+pub(crate) struct ProgressBar {
+    pub p: Palette,
+    pub fraction: Option<f32>,
 }
 
 impl Component for ProgressBar {

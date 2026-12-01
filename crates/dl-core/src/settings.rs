@@ -57,6 +57,10 @@ pub struct Settings {
     /// Server list address the player typed (used only when the administrator fixed none:
     /// no `launcher.json`, no build-time address) — decision D-L13
     pub distribution: Option<String>,
+    /// Look for a new launcher version (30 s after start, then every 12 hours)
+    pub update_auto_check: bool,
+    /// Also offer pre-releases
+    pub update_prerelease: bool,
 }
 
 /// Choices offered for [`Settings::game_memory_mb`]
@@ -75,6 +79,8 @@ impl Default for Settings {
             last_server: None,
             game_memory_mb: 4096,
             distribution: None,
+            update_auto_check: true,
+            update_prerelease: false,
         }
     }
 }

@@ -1,6 +1,7 @@
 //! Dot Launcher desktop app. UI only; logic lives in `dl-core` (decision D-L1).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod update_view;
 mod anim;
 mod app;
 mod home;
