@@ -191,3 +191,89 @@ pub fn start(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
         },
     );
 }
+
+/// Which Bedrock game versions a server takes, for the warning before the game opens
+#[derive(Debug, Clone, PartialEq)]
+pub enum BedrockVersions {
+    /// What the server answered in its status (a Bedrock server)
+    Exactly(Option<String>),
+    /// Crossplay range from the server list (`bedrock.versions`, MANIFEST_V1 §7.6)
+    Range(Option<String>, Option<String>),
+}
+
+/// What opening Bedrock did, worked out off the UI thread
+enum BedrockResult {
+    NotInstalled { store_opened: bool },
+    Opened { listed: bool, running: bool, version_note: Option<String> },
+    Failed(String),
+}
+
+/// Bedrock Play on Windows (L4): put the server into the game's Servers tab, then open the game.
+/// The launcher never changes the game itself. The address also goes to the clipboard so the
+/// player can add it by hand when the list could not be written.
+pub fn start_bedrock(state: AppState, name: String, host: String, port: u16, versions: BedrockVersions) {
+    use dl_core::bedrock;
+    let mut play = state.play;
+    play.set(PlayState::Checking);
+    let address = format!("{host}:{port}");
+    let shown = bedrock::list_name(&name);
+    background(
+        move || {
+            let Some(install) = bedrock::installed() else {
+                return BedrockResult::NotInstalled { store_opened: bedrock::open(bedrock::STORE_LINK).is_ok() };
+            };
+            let fits = match &versions {
+                BedrockVersions::Exactly(v) => v.as_deref().is_none_or(|v| bedrock::same_version(&install.version, v)),
+                BedrockVersions::Range(min, max) => bedrock::in_range(&install.version, min.as_deref(), max.as_deref()),
+            };
+            let version_note = (!fits).then(|| {
+                let wanted = match &versions {
+                    BedrockVersions::Exactly(v) => v.clone().unwrap_or_default(),
+                    BedrockVersions::Range(min, max) => {
+                        format!("{} ~ {}", min.as_deref().unwrap_or(""), max.as_deref().unwrap_or("")).trim().to_owned()
+                    }
+                };
+                format!("이 PC의 게임은 {}이고 서버는 {wanted}이라 접속이 안 될 수 있어요. Microsoft Store에서 게임을 업데이트해 보세요.", install.version)
+            });
+            // the game reads its list only when it starts, and may write it back when it closes
+            let running = bedrock::running();
+            let mut listed = false;
+            if !running {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                for folder in bedrock::data_folder().map(|d| bedrock::user_folders(&d)).unwrap_or_default() {
+                    listed |= bedrock::add_server(&folder, &name, &host, port, now).is_ok();
+                }
+            }
+            match bedrock::launch() {
+                Ok(()) => BedrockResult::Opened { listed, running, version_note },
+                Err(e) => BedrockResult::Failed(e.to_string()),
+            }
+        },
+        move |result| {
+            let _ = Clipboard::set(address.clone());
+            play.set(match result {
+                BedrockResult::NotInstalled { store_opened } => PlayState::Failed(if store_opened {
+                    "이 PC에 Minecraft for Windows(Bedrock)가 없어요. 열린 Microsoft Store에서 설치한 뒤 다시 눌러 주세요.".into()
+                } else {
+                    "이 PC에 Minecraft for Windows(Bedrock)가 없어요. Microsoft Store에서 설치한 뒤 다시 눌러 주세요.".into()
+                }),
+                BedrockResult::Failed(e) => PlayState::Failed(format!("게임을 열지 못했어요 ({e}).")),
+                BedrockResult::Opened { listed, running, version_note } => {
+                    let first = if listed {
+                        format!("게임을 열었어요. 서버 탭에서 \"{shown}\"를 눌러 접속하세요.")
+                    } else if running {
+                        format!("게임이 이미 켜져 있어요. 서버 탭 → 서버 추가에 주소 {address}를 붙여 넣으세요(복사해 뒀어요).")
+                    } else {
+                        format!("게임을 열었어요. 서버 탭 → 서버 추가에 주소 {address}를 붙여 넣으세요(복사해 뒀어요).")
+                    };
+                    PlayState::Waiting(match version_note {
+                        Some(n) => format!("{first} {n}"),
+                        None => first,
+                    })
+                }
+            });
+        },
+    );
+}

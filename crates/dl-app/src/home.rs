@@ -553,25 +553,51 @@ impl Component for Hero {
             } else if server.edition == Edition::Java {
                 play_area(p, self.state, server.clone())
             } else {
-                rect()
-                    .width(Size::fill())
-                    .spacing(14.)
-                    .child(
-                        rect()
-                            .horizontal()
-                            .cross_align(Alignment::Center)
-                            .spacing(12.)
-                            .child(PlayButton { p, text: "플레이", enabled: false, on_press: EventHandler::new(|_| {}) })
-                            .child(PickServerButton { p, state }),
-                    )
-                    .child(
-                        rect()
-                            .height(Size::px(PROGRESS_HEIGHT))
-                            .child(label().text("Bedrock 실행은 곧 지원돼요").font_size(12.5).color(p.muted)),
-                    )
-                    .into_element()
+                bedrock_area(p, self.state, server.clone(), self.live.clone())
             })
     }
+}
+
+/// Bedrock server on Windows (L4): Play puts the server into the game's Servers tab and opens
+/// the official game; the panel below says what the player does next
+fn bedrock_area(p: Palette, state: AppState, server: Server, live: Option<Live>) -> Element {
+    let current = state.play.read().clone();
+    let busy = current.busy();
+    let cancel = state.play_cancel.read().clone();
+    let server_version = match &live {
+        Some(Live::Online(s)) => s.version.clone(),
+        _ => None,
+    };
+    let on_play = {
+        let server = server.clone();
+        move |_| {
+            crate::play::start_bedrock(
+                state,
+                server.name.clone(),
+                server.host.clone(),
+                server.port,
+                crate::play::BedrockVersions::Exactly(server_version.clone()),
+            )
+        }
+    };
+    rect()
+        .width(Size::fill())
+        .spacing(14.)
+        .child(
+            rect()
+                .horizontal()
+                .cross_align(Alignment::Center)
+                .spacing(12.)
+                .child(PlayButton {
+                    p,
+                    text: if busy { "준비 중…" } else { "플레이" },
+                    enabled: !busy,
+                    on_press: EventHandler::new(on_play),
+                })
+                .child(PickServerButton { p, state }),
+        )
+        .child(progress_panel(p, state, &server.id, &current, cancel))
+        .into_element()
 }
 
 /// Play, server choice and the server's optional extras on one row; below it a panel of
@@ -607,6 +633,12 @@ fn play_area(p: Palette, state: AppState, server: Server) -> Element {
         .into_element()
     });
     let toggles: Vec<Element> = toggles.collect();
+    // Java & Bedrock server: Bedrock players on Windows open the official game from here too
+    let crossplay = cfg!(windows)
+        .then(|| server.bedrock.clone())
+        .flatten()
+        .map(|(host, port)| (host, port, server.bedrock_versions.0.clone(), server.bedrock_versions.1.clone()));
+    let server_name = server.name.clone();
     rect()
         .width(Size::fill())
         .spacing(14.)
@@ -622,6 +654,25 @@ fn play_area(p: Palette, state: AppState, server: Server) -> Element {
                     on_press: EventHandler::new(on_play),
                 })
                 .child(PickServerButton { p, state })
+                .children(crossplay.map(|(host, port, min, max)| {
+                    let name = server_name.clone();
+                    GlassButton {
+                        p,
+                        text: "Bedrock으로 플레이",
+                        on_press: EventHandler::new(move |_| {
+                            if !state.play.peek().busy() {
+                                crate::play::start_bedrock(
+                                    state,
+                                    name.clone(),
+                                    host.clone(),
+                                    port,
+                                    crate::play::BedrockVersions::Range(min.clone(), max.clone()),
+                                )
+                            }
+                        }),
+                    }
+                    .into_element()
+                }))
                 .children((!toggles.is_empty()).then(|| {
                     rect().width(Size::px(1.)).height(Size::px(26.)).margin(Gaps::new_symmetric(0., 4.)).background(p.line).into_element()
                 }))

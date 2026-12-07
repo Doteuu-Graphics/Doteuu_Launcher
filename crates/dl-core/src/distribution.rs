@@ -220,6 +220,9 @@ pub struct Server {
     pub port: u16,
     /// Bedrock address of a Java server that Bedrock players can join too (C-1, §7.6)
     pub bedrock: Option<(String, u16)>,
+    /// Bedrock game versions that can join through crossplay (`bedrock.versions` min and max,
+    /// §7.6); `None` is open
+    pub bedrock_versions: (Option<String>, Option<String>),
     pub icon: Option<Image>,
     /// Background slides for the home screen (`banner` first, then `banners`)
     pub banners: Vec<Image>,
@@ -359,6 +362,13 @@ struct RawServer {
 #[derive(Deserialize)]
 struct RawBedrock {
     address: Option<RawAddress>,
+    versions: Option<RawVersions>,
+}
+
+#[derive(Deserialize)]
+struct RawVersions {
+    min: Option<String>,
+    max: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -598,9 +608,16 @@ pub fn parse(bytes: &[u8], base: &Location) -> Result<Distribution, DocumentErro
         let slide_seconds = s.slide_seconds.unwrap_or(SLIDE_SECONDS).clamp(3, 600);
         let notices = notices_location(base, s.notices, &format!("{sid}/notices"))?.or_else(|| shared_notices.clone());
         // crossplay is shown, not required: a bad bedrock entry only drops the Bedrock badge
-        let bedrock = (edition == Edition::Java)
-            .then_some(s.bedrock)
-            .flatten()
+        let crossplay = (edition == Edition::Java).then_some(s.bedrock).flatten();
+        let bedrock_versions = crossplay
+            .as_ref()
+            .and_then(|b| b.versions.as_ref())
+            .map(|v| {
+                let keep = |s: &Option<String>| s.clone().filter(|s| crate::bedrock::version_key(s).is_some());
+                (keep(&v.min), keep(&v.max))
+            })
+            .unwrap_or_default();
+        let bedrock = crossplay
             .map(|b| {
                 let a = b.address;
                 let h = a.as_ref().and_then(|a| a.host.clone()).filter(|h| !h.is_empty() && !h.contains([' ', '/']));
@@ -615,6 +632,7 @@ pub fn parse(bytes: &[u8], base: &Location) -> Result<Distribution, DocumentErro
             host,
             port,
             bedrock,
+            bedrock_versions,
             icon,
             banners,
             slide_seconds,
@@ -865,6 +883,13 @@ mod tests {
         .unwrap();
         assert_eq!(d.servers[0].players(), Players::Both);
         assert_eq!(d.servers[0].bedrock, Some(("be.example.com".into(), 19133)));
+        assert_eq!(d.servers[0].bedrock_versions, (None, None));
+        let d = parse(
+            &with_server(|s| s["bedrock"] = serde_json::json!({ "versions": { "min": "26.40", "max": "x" } })),
+            &base(),
+        )
+        .unwrap();
+        assert_eq!(d.servers[0].bedrock_versions, (Some("26.40".into()), None));
         // no address: same host, Geyser's default port
         let d = parse(&with_server(|s| s["bedrock"] = serde_json::json!({})), &base()).unwrap();
         assert_eq!(d.servers[0].bedrock.as_ref().map(|b| b.1), Some(19132));
