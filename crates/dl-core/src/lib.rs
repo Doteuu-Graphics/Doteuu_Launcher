@@ -11,6 +11,7 @@ pub mod assets;
 pub mod auth;
 pub mod distribution;
 pub mod fabric;
+pub mod forge;
 pub mod game;
 pub mod notices;
 pub mod paths;

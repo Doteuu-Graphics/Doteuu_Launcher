@@ -690,6 +690,7 @@ fn progress_panel(
             p.text,
             Some(Some(if *total > 0 { *done as f32 / *total as f32 } else { 0. })),
         ),
+        PlayState::Installing(name) => (format!("{name} 설치하는 중 (처음 한 번만, 1분쯤 걸려요)"), None, p.text, Some(None)),
         PlayState::SigningIn => ("로그인을 확인하는 중".into(), None, p.text, Some(None)),
         PlayState::Started => ("게임을 실행했어요. 곧 서버로 접속해요.".into(), None, p.key_text, Some(Some(1.))),
         PlayState::Waiting(t) => (t.clone(), None, p.key_text, None),

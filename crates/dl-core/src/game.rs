@@ -30,10 +30,14 @@ const RUNTIME_INDEX: &str =
     "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
 const ASSET_HOST: &str = "https://resources.download.minecraft.net";
 /// Hosts game files may come from (anything else in Mojang's JSON is refused)
-const OFFICIAL_HOSTS: [&str; 7] = [
+const OFFICIAL_HOSTS: [&str; 10] = [
     // Fabric's official meta service and Maven (L3, only when a server asks for Fabric)
     "meta.fabricmc.net",
     "maven.fabricmc.net",
+    // NeoForge's and Forge's official Mavens (installers, libraries and version lists)
+    "maven.neoforged.net",
+    "maven.minecraftforge.net",
+    "files.minecraftforge.net",
     "piston-meta.mojang.com",
     "piston-data.mojang.com",
     "launchermeta.mojang.com",
@@ -56,6 +60,8 @@ pub enum GameError {
     NoRuntime,
     #[error("cancelled")]
     Cancelled,
+    #[error("the {0} installer failed: {1}")]
+    LoaderInstall(String, String),
     #[error("{action} {path}: {message}")]
     Io { action: &'static str, path: String, message: String },
 }
@@ -95,6 +101,14 @@ impl GameDirs {
     }
     pub fn natives(&self, id: &str) -> PathBuf {
         self.root.join("natives").join(id)
+    }
+    /// The shared game folder itself (the mod loader installers write into it)
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+    /// Mod loader installers and their logs
+    pub fn loaders(&self) -> PathBuf {
+        self.root.join("loaders")
     }
     /// The game directory of one server (saves, options, logs, later mods)
     pub fn instance(&self, server_id: &str) -> PathBuf {
@@ -526,6 +540,85 @@ pub fn runtime_plan(dirs: &GameDirs, component: &str) -> GameResult<(Vec<Downloa
     Ok((downloads, java))
 }
 
+// ---------- mod loaders ----------
+
+/// Mod loaders a client manifest may ask for (MANIFEST_V1 §5.1; Quilt is not supported yet)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoaderKind {
+    Fabric,
+    NeoForge,
+    Forge,
+}
+
+impl LoaderKind {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "fabric" => Some(Self::Fabric),
+            "neoforge" => Some(Self::NeoForge),
+            "forge" => Some(Self::Forge),
+            _ => None,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fabric => "fabric",
+            Self::NeoForge => "neoforge",
+            Self::Forge => "forge",
+        }
+    }
+    /// The name players see
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fabric => "Fabric",
+            Self::NeoForge => "NeoForge",
+            Self::Forge => "Forge",
+        }
+    }
+}
+
+/// The loader a server asks for; `version: None` picks the recommended one
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Loader<'a> {
+    pub kind: LoaderKind,
+    pub version: Option<&'a str>,
+}
+
+/// `group:artifact[:classifier]` — the identity used to drop duplicates
+fn library_key(name: &str) -> String {
+    let p: Vec<&str> = name.split(':').collect();
+    match p.len() {
+        n if n >= 4 => format!("{}:{}:{}", p[0], p[1], p[3]),
+        n if n >= 2 => format!("{}:{}", p[0], p[1]),
+        _ => name.to_owned(),
+    }
+}
+
+/// The vanilla version JSON with a loader's profile (`inheritsFrom` = vanilla) merged in: the
+/// loader's libraries first (they win over the same artifact in vanilla), its main class, vanilla's
+/// arguments plus the loader's. The id stays vanilla's, so the client jar and `${version_name}`
+/// keep pointing at the vanilla jar like the official launcher's inherited versions.
+pub fn merge_loader(vanilla: &Value, profile: &Value, loader_libraries: Vec<Value>, tag: &str) -> GameResult<Value> {
+    let main = profile["mainClass"].as_str().ok_or_else(|| unexpected("loader main class"))?;
+    let mut merged = vanilla.clone();
+    let keys: std::collections::HashSet<String> =
+        loader_libraries.iter().filter_map(|l| l["name"].as_str()).map(library_key).collect();
+    let mut libs = loader_libraries;
+    for lib in vanilla["libraries"].as_array().ok_or_else(|| unexpected("libraries"))? {
+        if !lib["name"].as_str().is_some_and(|n| keys.contains(&library_key(n))) {
+            libs.push(lib.clone());
+        }
+    }
+    merged["libraries"] = Value::Array(libs);
+    merged["mainClass"] = Value::String(main.to_owned());
+    for kind in ["jvm", "game"] {
+        let mut list = vanilla["arguments"][kind].as_array().cloned().unwrap_or_default();
+        list.extend(profile["arguments"][kind].as_array().cloned().unwrap_or_default());
+        merged["arguments"][kind] = Value::Array(list);
+    }
+    merged["dotLoader"] = serde_json::json!({ tag: profile["id"] });
+    Ok(merged)
+}
+
 // ---------- prepare ----------
 
 /// Everything needed to launch one version
@@ -538,21 +631,38 @@ pub struct Prepared {
 
 /// Downloads and checks every file a version needs (game, libraries, assets, Java runtime).
 /// `progress(done, total)` counts bytes still to download; it starts at (0, 0) while checking.
-/// `fabric`: `Some(loader version or None for latest stable)` when the server asks for Fabric.
+/// `loader`: the mod loader the server asks for. NeoForge and Forge run their official installer
+/// once (with the game's Java runtime); `installing(name)` is called right before that.
 pub fn prepare(
     dirs: &GameDirs,
     id: &str,
-    fabric: Option<Option<&str>>,
+    loader: Option<Loader<'_>>,
     server_id: &str,
     progress: &(dyn Fn(u64, u64) + Sync),
+    installing: &(dyn Fn(&str) + Sync),
     cancel: &AtomicBool,
 ) -> GameResult<Prepared> {
     progress(0, 0);
     let mut version = version_json(dirs, id)?;
-    if let Some(loader) = fabric {
-        let profile = crate::fabric::profile(id, loader)?;
-        let libraries = crate::fabric::libraries(&profile)?;
-        version = crate::fabric::merge(&version, &profile, libraries)?;
+    match loader {
+        None => {}
+        Some(Loader { kind: LoaderKind::Fabric, version: v }) => {
+            let profile = crate::fabric::profile(id, v)?;
+            let libraries = crate::fabric::libraries(&profile)?;
+            version = crate::fabric::merge(&version, &profile, libraries)?;
+        }
+        Some(Loader { kind, version: v }) => {
+            // The installer needs a Java runtime and the vanilla client: get them first
+            let vanilla = plan(dirs, &version)?;
+            let (runtime, java) = runtime_plan(dirs, &vanilla.java_component)?;
+            let mut first = vanilla.downloads.clone();
+            first.extend(runtime);
+            download_all(&first, progress, cancel)?;
+            progress(0, 0);
+            let profile = crate::forge::install(dirs, &java, kind, id, v, installing, cancel)?;
+            let libraries = crate::forge::libraries(dirs, kind, &profile)?;
+            version = merge_loader(&version, &profile, libraries, kind.as_str())?;
+        }
     }
     let plan = plan(dirs, &version)?;
     let (runtime, java) = runtime_plan(dirs, &plan.java_component)?;
@@ -805,14 +915,17 @@ mod tests {
         let dirs = GameDirs::new(&DataDirs::at(&root));
         let started = std::time::Instant::now();
         let last = Mutex::new(0u64);
-        let fabric = std::env::var("DL_TEST_FABRIC").ok().map(|_| None);
+        // DL_TEST_LOADER=fabric|neoforge|forge (latest recommended loader)
+        let kind = std::env::var("DL_TEST_LOADER").ok().and_then(|k| LoaderKind::parse(&k));
+        let fabric = kind.map(|kind| Loader { kind, version: None });
+        let installing = |name: &str| eprintln!("installing {name}");
         let p = prepare(&dirs, "26.3", fabric, "test-server", &|done, total| {
             let mut l = last.lock().unwrap();
             if done >= *l + 50 * 1024 * 1024 || done == total {
                 *l = done;
                 eprintln!("{} / {} MiB", done >> 20, total >> 20);
             }
-        }, &AtomicBool::new(false))
+        }, &installing, &AtomicBool::new(false))
         .unwrap();
         eprintln!("prepared {} in {:?}, java {}", p.plan.id, started.elapsed(), p.java.display());
         // javaw has no console; java.exe sits next to it
@@ -821,8 +934,9 @@ mod tests {
         eprintln!("{}", String::from_utf8_lossy(&out.stderr));
         // second run only checks
         let again = std::time::Instant::now();
-        prepare(&dirs, "26.3", fabric, "test-server", &|_, total| assert_eq!(total, 0), &AtomicBool::new(false)).unwrap();
-        // the launch command carries Fabric's main class when asked
+        let no_install = |name: &str| panic!("{name} installed twice");
+        prepare(&dirs, "26.3", fabric, "test-server", &|_, total| assert_eq!(total, 0), &no_install, &AtomicBool::new(false)).unwrap();
+        // the launch command carries the loader's main class when asked
         let (_, args, _) = launch_command(&LaunchInput {
             java: &p.java,
             version: &p.version,
@@ -837,7 +951,13 @@ mod tests {
             memory_mb: 2048,
             join: None,
         });
-        eprintln!("main class: {}", args.iter().find(|a| a.contains("client.main.Main") || a.contains("KnotClient")).unwrap());
+        let main = p.version["mainClass"].as_str().unwrap();
+        assert!(args.iter().any(|a| a == main));
+        eprintln!("main class: {main}, {} libraries on the class path", p.plan.classpath.len());
+        // every class path entry is on disk
+        assert!(p.plan.classpath.iter().all(|f| f.is_file()));
+        // the installers' temporary files are gone
+        assert!(!dirs.root().join("launcher_profiles.json").exists());
         eprintln!("check only: {:?}", again.elapsed());
     }
 

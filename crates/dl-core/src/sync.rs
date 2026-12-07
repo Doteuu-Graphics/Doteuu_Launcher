@@ -100,7 +100,7 @@ pub struct ClientManifest {
     pub id: String,
     pub version: String,
     pub minecraft_version: String,
-    /// (`fabric`, version) — version may be absent (latest stable)
+    /// (`fabric` | `neoforge` | `forge`, version) — version may be absent (the recommended one)
     pub loader: Option<(String, Option<String>)>,
     pub files: Vec<ManifestFile>,
     pub optional_groups: Vec<OptionalGroup>,
@@ -246,7 +246,7 @@ pub fn parse_client_manifest(bytes: &[u8], base: &Location) -> Result<ClientMani
     let loader = match doc.get("loader") {
         Some(l) if !l.is_null() => {
             let kind = str_field(l, "type")?.to_owned();
-            if kind != "fabric" {
+            if crate::game::LoaderKind::parse(&kind).is_none() {
                 return Err(invalid(format!("loader {kind} is not supported yet")));
             }
             Some((kind, l["version"].as_str().map(str::to_owned)))
@@ -916,6 +916,22 @@ mod tests {
         assert_eq!(m.options.unwrap().enforce, [("lang".to_owned(), "ko_kr".to_owned())]);
         assert!(opts(r#"{"enforce":{"a:b":"1"}}"#).is_err());
         assert!(opts(r#"{"enforce":{"lang":"ko_kr"},"initial":{"lang":"en_us"}}"#).is_err());
+    }
+
+    #[test]
+    fn reads_the_mod_loader() {
+        let base = Location::File(PathBuf::from("/m/client.json"));
+        let with = |l: &str| {
+            let text = String::from_utf8(manifest_json("")).unwrap().replacen("\"files\"", &format!("\"loader\":{l},\"files\""), 1);
+            parse_client_manifest(text.as_bytes(), &base)
+        };
+        for kind in ["fabric", "neoforge", "forge"] {
+            let m = with(&format!(r#"{{"type":"{kind}","version":"1.0"}}"#)).unwrap();
+            assert_eq!(m.loader, Some((kind.to_owned(), Some("1.0".to_owned()))));
+        }
+        assert_eq!(with(r#"{"type":"neoforge"}"#).unwrap().loader, Some(("neoforge".to_owned(), None)));
+        assert!(with(r#"{"type":"quilt","version":"0.29"}"#).is_err());
+        assert!(parse_client_manifest(&manifest_json(""), &base).unwrap().loader.is_none());
     }
 
     /// A local "server": manifest and objects in a folder; sync into a game folder

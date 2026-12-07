@@ -26,6 +26,8 @@ pub enum PlayState {
     /// Checking files (no size known yet)
     Checking,
     Downloading { done: u64, total: u64 },
+    /// Running a mod loader's official installer (its name)
+    Installing(String),
     /// Server's mods and settings (files done, total)
     Syncing { done: usize, total: usize },
     SigningIn,
@@ -38,7 +40,7 @@ pub enum PlayState {
 
 impl PlayState {
     pub fn busy(&self) -> bool {
-        matches!(self, Self::Checking | Self::Downloading { .. } | Self::Syncing { .. } | Self::SigningIn)
+        matches!(self, Self::Checking | Self::Downloading { .. } | Self::Installing(_) | Self::Syncing { .. } | Self::SigningIn)
     }
 }
 
@@ -66,6 +68,9 @@ fn text(e: &PlayError) -> PlayState {
         PlayError::Game(GameError::Checksum(f)) => PlayState::Failed(format!("받은 파일({f})이 공식 파일과 달라요. 다시 시도해 주세요.")),
         PlayError::Game(GameError::NoRuntime) => failed("이 PC에 맞는 자바 런타임이 없어요."),
         PlayError::Game(GameError::UnknownVersion(v)) => PlayState::Failed(format!("Minecraft {v} 버전을 찾지 못했어요.")),
+        PlayError::Game(GameError::LoaderInstall(name, _)) => {
+            PlayState::Failed(format!("{name} 설치 파일이 설치를 끝내지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요."))
+        }
         PlayError::Game(e) => PlayState::Failed(format!("게임을 준비하지 못했어요 ({e}).")),
         PlayError::Account(AccountError::Auth(AuthError::NotApproved)) => PlayState::Waiting(
             "게임 파일은 모두 준비됐어요. 이 런처가 Minecraft 로그인 승인을 받으면 바로 실행할 수 있어요.".into(),
@@ -119,9 +124,15 @@ pub fn start(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
             let progress = |done: u64, total: u64| {
                 let _ = tx.unbounded_send(if total == 0 { PlayState::Checking } else { PlayState::Downloading { done, total } });
             };
-            let fabric = manifest.loader.as_ref().map(|(_, v)| v.as_deref());
-            let prepared =
-                game::prepare(&gdirs, &manifest.minecraft_version, fabric, &server.id, &progress, &flag).map_err(PlayError::Game)?;
+            let loader = manifest
+                .loader
+                .as_ref()
+                .and_then(|(kind, v)| Some(game::Loader { kind: game::LoaderKind::parse(kind)?, version: v.as_deref() }));
+            let installing = |name: &str| {
+                let _ = tx.unbounded_send(PlayState::Installing(name.to_owned()));
+            };
+            let prepared = game::prepare(&gdirs, &manifest.minecraft_version, loader, &server.id, &progress, &installing, &flag)
+                .map_err(PlayError::Game)?;
             // the server's mods and settings (L3)
             let game_dir = gdirs.instance(&server.id);
             let groups = sync::enabled_groups(&game_dir, &manifest);

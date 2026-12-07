@@ -43,16 +43,6 @@ pub fn maven_path(name: &str) -> Option<String> {
     Some(format!("{}/{artifact}/{version}/{file}", group.replace('.', "/")))
 }
 
-/// `group:artifact[:classifier]` — the identity used to drop duplicates
-fn library_key(name: &str) -> String {
-    let p: Vec<&str> = name.split(':').collect();
-    match p.len() {
-        4 => format!("{}:{}:{}", p[0], p[1], p[3]),
-        n if n >= 2 => format!("{}:{}", p[0], p[1]),
-        _ => name.to_owned(),
-    }
-}
-
 /// Fabric's launch profile for a game version (network). `loader` = `None` picks the latest stable.
 pub fn profile(game_version: &str, loader: Option<&str>) -> GameResult<Value> {
     if !safe_version(game_version) || loader.is_some_and(|l| !safe_version(l)) {
@@ -103,25 +93,7 @@ pub fn libraries(profile: &Value) -> GameResult<Vec<Value>> {
 
 /// The vanilla version JSON with Fabric merged in
 pub fn merge(vanilla: &Value, profile: &Value, fabric_libraries: Vec<Value>) -> GameResult<Value> {
-    let main = profile["mainClass"].as_str().ok_or_else(|| unexpected("Fabric main class"))?;
-    let mut merged = vanilla.clone();
-    let keys: std::collections::HashSet<String> =
-        fabric_libraries.iter().filter_map(|l| l["name"].as_str()).map(library_key).collect();
-    let mut libs = fabric_libraries;
-    for lib in vanilla["libraries"].as_array().ok_or_else(|| unexpected("libraries"))? {
-        if !lib["name"].as_str().is_some_and(|n| keys.contains(&library_key(n))) {
-            libs.push(lib.clone());
-        }
-    }
-    merged["libraries"] = Value::Array(libs);
-    merged["mainClass"] = Value::String(main.to_owned());
-    for kind in ["jvm", "game"] {
-        let mut list = vanilla["arguments"][kind].as_array().cloned().unwrap_or_default();
-        list.extend(profile["arguments"][kind].as_array().cloned().unwrap_or_default());
-        merged["arguments"][kind] = Value::Array(list);
-    }
-    merged["dotLoader"] = json!({ "fabric": profile["id"] });
-    Ok(merged)
+    game::merge_loader(vanilla, profile, fabric_libraries, "fabric")
 }
 
 #[cfg(test)]
