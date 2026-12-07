@@ -1,8 +1,6 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-# L0 throwaway prototypes build on their own.
-exclude = ["spikes"]
 
 [workspace.package]
 version = "1.0.0"
