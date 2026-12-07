@@ -10,6 +10,8 @@ repository.workspace = true
 
 [dependencies]
 dot-update.workspace = true
+dot-loader.workspace = true
+dot-manifest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 directories.workspace = true

@@ -32,13 +32,13 @@ use crate::{
 };
 
 /// Paths the launcher always leaves to the player (MANIFEST_V1 §6.3)
-pub const DEFAULT_PROTECTED: [&str; 5] = ["saves", "screenshots", "logs", "crash-reports", "servers.dat"];
+pub const DEFAULT_PROTECTED: [&str; 5] = dot_manifest::CLIENT_PROTECTED;
 /// The launcher's own folder inside the game folder
 const DOT_DIR: &str = ".dot";
 /// Largest single file the launcher downloads for a server
-const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_FILE_BYTES: u64 = dot_manifest::MAX_FILE;
 /// Largest total an archive may unpack to when the manifest gives no `unpackedSize` (§3.2)
-const MAX_UNPACKED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_UNPACKED_BYTES: u64 = dot_manifest::MAX_UNPACKED;
 /// How the state file marks an archive folder
 const ARCHIVE_MARK: &str = "archive:";
 /// How many updates' worth of older files `.dot/replaced` keeps
@@ -163,63 +163,15 @@ fn server_list(doc: &serde_json::Value) -> Result<Option<Vec<crate::servers_dat:
     Ok(Some(out))
 }
 
-const RESERVED: [&str; 22] = [
-    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2",
-    "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
-];
+// Path rules come from Doteuu_Core `dot-manifest` (the same as the Publisher and Server Engine)
 
 /// MANIFEST_V1 §2.4. `allow_wildcards` for protected-path patterns (§2.5).
 pub fn check_path(path: &str, allow_wildcards: bool) -> Result<(), String> {
-    if path.is_empty() || path.len() > 1024 {
-        return Err(format!("bad path length: {path:?}"));
-    }
-    if path.contains('\\') || path.contains(':') || path.starts_with('/') {
-        return Err(format!("bad path: {path:?}"));
-    }
-    for seg in path.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." || seg.len() > 255 {
-            return Err(format!("bad path segment in {path:?}"));
-        }
-        if seg.ends_with(' ') || seg.ends_with('.') {
-            return Err(format!("segment ends with a space or dot in {path:?}"));
-        }
-        let bad = |c: char| c.is_control() || "\"<>|".contains(c) || (!allow_wildcards && "*?".contains(c));
-        if seg.chars().any(bad) || (allow_wildcards && seg.contains('?')) {
-            return Err(format!("bad character in {path:?}"));
-        }
-        let stem = seg.split('.').next().unwrap_or("").to_ascii_lowercase();
-        if RESERVED.contains(&stem.as_str()) {
-            return Err(format!("reserved name in {path:?}"));
-        }
-    }
-    Ok(())
+    dot_manifest::check_path(path, allow_wildcards).map_err(|e| e.to_string())
 }
 
 /// Does `pattern` (§2.5: `*`, `**`, folder name = whole folder) cover `path`? Case-insensitive.
-pub fn pattern_matches(pattern: &str, path: &str) -> bool {
-    fn segs(p: &[&str], s: &[&str]) -> bool {
-        match (p.first(), s.first()) {
-            (None, None) => true,
-            (Some(&"**"), _) => segs(&p[1..], s) || (!s.is_empty() && segs(p, &s[1..])),
-            (Some(pp), Some(ss)) => glob(pp, ss) && segs(&p[1..], &s[1..]),
-            _ => false,
-        }
-    }
-    fn glob(p: &str, s: &str) -> bool {
-        match p.split_once('*') {
-            None => p == s,
-            Some((head, tail)) => {
-                s.starts_with(head) && (0..=s.len() - head.len()).any(|i| s.is_char_boundary(head.len() + i) && glob(tail, &s[head.len() + i..]))
-            }
-        }
-    }
-    let pattern = pattern.to_lowercase();
-    let path = path.to_lowercase();
-    let p: Vec<&str> = pattern.split('/').collect();
-    let s: Vec<&str> = path.split('/').collect();
-    // A plain folder name covers everything under it
-    segs(&p, &s) || (!pattern.contains('*') && path.starts_with(&format!("{pattern}/")))
-}
+pub use dot_manifest::pattern_matches;
 
 fn str_field<'a>(v: &'a Value, key: &str) -> Result<&'a str, SyncError> {
     v[key].as_str().ok_or_else(|| invalid(format!("{key} is missing")))
@@ -769,27 +721,7 @@ pub fn apply(
 }
 
 /// §3.2: every entry path passes §2.4, no links, total size within `limit`
-fn check_zip(bytes: &[u8], limit: u64) -> Result<(), String> {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| format!("not a ZIP ({e})"))?;
-    let mut total = 0u64;
-    for i in 0..zip.len() {
-        let entry = zip.by_index(i).map_err(|e| e.to_string())?;
-        let full = entry.name().map_err(|e| e.to_string())?.into_owned();
-        if entry.is_symlink() {
-            return Err(format!("link entry {full}"));
-        }
-        let name = full.trim_end_matches('/');
-        if name.is_empty() {
-            continue;
-        }
-        check_path(name, false)?;
-        total = total.saturating_add(entry.size());
-        if total > limit {
-            return Err("unpacks to more than allowed".into());
-        }
-    }
-    Ok(())
-}
+use dot_manifest::check_zip;
 
 /// Unpacks a checked ZIP into `dest`
 fn extract_zip(bytes: &[u8], dest: &Path) -> Result<(), SyncError> {

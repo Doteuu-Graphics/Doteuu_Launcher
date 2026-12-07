@@ -16,7 +16,12 @@ repository = "https://github.com/Doteuu-Graphics/Doteuu_Launcher"
 dl-core = { path = "crates/dl-core" }
 # Self-update from GitHub releases (Doteuu_Core). Inside the Doteuu workspace .cargo/config.toml
 # patches this to the local Core checkout.
-dot-update = { git = "https://github.com/Doteuu-Graphics/Doteuu_Core", tag = "v0.1.0" }
+dot-update = { git = "https://github.com/Doteuu-Graphics/Doteuu_Core", tag = "v0.2.0" }
+# Mod loader versions (which NeoForge, Forge or Fabric goes with a game version), shared with the
+# Server Engine and Publisher
+dot-loader = { git = "https://github.com/Doteuu-Graphics/Doteuu_Core", tag = "v0.2.0" }
+# Manifest rules (paths, protected paths, archives), shared with the Server Engine and Publisher
+dot-manifest = { git = "https://github.com/Doteuu-Graphics/Doteuu_Core", tag = "v0.2.0" }
 # UI stack decision D-L1: Freya, pinned to an exact version (0.x API changes between minors).
 freya = { version = "=0.5.4", features = ["borderless", "titlebar", "markdown", "engine"] }
 serde = { version = "1", features = ["derive"] }

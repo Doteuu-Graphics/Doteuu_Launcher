@@ -10,23 +10,14 @@ use serde_json::{Value, json};
 use crate::game::{self, GameError, GameResult};
 
 const META: &str = "https://meta.fabricmc.net/v2/versions/loader";
-const MAVEN: &str = "https://maven.fabricmc.net/";
+const MAVEN: &str = dot_loader::fabric::MAVEN_URL;
 
 fn unexpected(what: &str) -> GameError {
     GameError::Unexpected(what.to_owned())
 }
 
 fn safe_version(v: &str) -> bool {
-    !v.is_empty() && v.len() <= 64 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_+".contains(&b))
-}
-
-/// The newest stable loader for a game version
-pub fn latest_stable(list: &Value) -> Option<String> {
-    list.as_array()?
-        .iter()
-        .find(|e| e["loader"]["stable"].as_bool() == Some(true))
-        .and_then(|e| e["loader"]["version"].as_str())
-        .map(str::to_owned)
+    dot_loader::is_safe_version(v)
 }
 
 /// Maven coordinate `group:artifact:version[:classifier]` → relative path
@@ -50,7 +41,7 @@ pub fn profile(game_version: &str, loader: Option<&str>) -> GameResult<Value> {
     }
     let loader = match loader {
         Some(l) => l.to_owned(),
-        None => latest_stable(&game::fetch_json(&format!("{META}/{game_version}"))?)
+        None => dot_loader::fabric::pick(&game::fetch_json(&dot_loader::fabric::loaders_url(game_version))?)
             .ok_or_else(|| GameError::UnknownVersion(format!("Fabric for {game_version}")))?,
     };
     let p = game::fetch_json(&format!("{META}/{game_version}/{loader}/profile/json"))?;
@@ -106,12 +97,6 @@ mod tests {
         assert_eq!(maven_path("a.b:c:1:natives").unwrap(), "a/b/c/1/c-1-natives.jar");
         assert!(maven_path("a:../x:1").is_none());
         assert!(maven_path("only:two").is_none());
-    }
-
-    #[test]
-    fn picks_stable_loader() {
-        let list = json!([{"loader":{"version":"0.21.0-beta","stable":false}},{"loader":{"version":"0.20.1","stable":true}}]);
-        assert_eq!(latest_stable(&list).as_deref(), Some("0.20.1"));
     }
 
     #[test]

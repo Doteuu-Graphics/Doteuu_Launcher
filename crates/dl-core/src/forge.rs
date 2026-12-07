@@ -15,14 +15,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+use dot_loader::{forge, neoforge};
 use serde_json::Value;
 
 use crate::game::{self, Download, GameDirs, GameError, GameResult, LoaderKind};
 
-const NEOFORGE_MAVEN: &str = "https://maven.neoforged.net/releases/";
-const NEOFORGE_VERSIONS: &str = "https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge";
-const FORGE_MAVEN: &str = "https://maven.minecraftforge.net/";
-const FORGE_PROMOTIONS: &str = "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json";
 const MOJANG_LIBRARIES: &str = "libraries.minecraft.net";
 /// The installers download the game and libraries themselves; a slow line can take a while
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -31,103 +28,31 @@ fn unexpected(what: &str) -> GameError {
     GameError::Unexpected(what.to_owned())
 }
 
-fn safe_version(v: &str) -> bool {
-    !v.is_empty() && v.len() <= 64 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_+".contains(&b))
-}
-
-/// Numbers of a dotted version (`21.1.268-beta` → [21, 1, 268]); `None` when a part is not a number
-fn numbers(v: &str) -> Option<Vec<u64>> {
-    v.split(['-', '+']).next()?.split('.').map(|p| p.parse().ok()).collect()
-}
-
-/// A plain release version of the game (`1.21.1`, `26.3`)
-fn is_release(game: &str) -> bool {
-    numbers(game).is_some() && !game.contains(['-', '+'])
-}
-
 // ---------- versions ----------
-
-/// The NeoForge version prefix of a game version: `1.21.1` → `21.1.`, `1.21` → `21.0.`,
-/// `26.3` → `26.3.0.`, `26.3.1` → `26.3.1.`
-pub fn neoforge_prefix(game: &str) -> Option<String> {
-    if !is_release(game) {
-        return None;
-    }
-    let parts: Vec<&str> = game.split('.').collect();
-    match parts.as_slice() {
-        ["1", minor] => Some(format!("{minor}.0.")),
-        ["1", minor, patch] => Some(format!("{minor}.{patch}.")),
-        [year, drop] => Some(format!("{year}.{drop}.0.")),
-        [year, drop, hotfix] => Some(format!("{year}.{drop}.{hotfix}.")),
-        _ => None,
-    }
-}
-
-/// The game version of a NeoForge version (`21.1.268` → `1.21.1`, `26.3.0.119` → `26.3`)
-pub fn neoforge_game(version: &str) -> Option<String> {
-    match numbers(version)?.as_slice() {
-        // before 2026: <minor>.<patch>.<build>
-        [minor, patch, _] if (20..25).contains(minor) => {
-            Some(if *patch == 0 { format!("1.{minor}") } else { format!("1.{minor}.{patch}") })
-        }
-        // from 26.1: <year>.<drop>.<hotfix>.<build>
-        [year, drop, hotfix, _] if *year >= 25 => {
-            Some(if *hotfix == 0 { format!("{year}.{drop}") } else { format!("{year}.{drop}.{hotfix}") })
-        }
-        _ => None,
-    }
-}
-
-/// The newest NeoForge release for a game version; a beta only when there is no release yet
-pub fn pick_neoforge(list: &Value, game: &str) -> Option<String> {
-    let prefix = neoforge_prefix(game)?;
-    let candidates = list["versions"].as_array()?.iter().filter_map(Value::as_str).filter(|v| {
-        safe_version(v)
-            && !v.contains("alpha")
-            && !v.contains("snapshot")
-            && !v.contains('+')
-            && v.starts_with(&prefix)
-            && neoforge_game(v).as_deref() == Some(game)
-    });
-    // (release?, numbers) — releases win, then the highest number
-    candidates.max_by_key(|v| (!v.contains('-'), numbers(v).unwrap_or_default())).map(str::to_owned)
-}
-
-/// Forge's recommended version for a game version, else its latest
-pub fn pick_forge(promotions: &Value, game: &str) -> Option<String> {
-    let promos = &promotions["promos"];
-    [format!("{game}-recommended"), format!("{game}-latest")]
-        .iter()
-        .find_map(|k| promos[k].as_str())
-        .filter(|v| safe_version(v))
-        .map(str::to_owned)
-}
+// Which version goes with a game version is decided in Doteuu_Core `dot-loader`, the same rule
+// the Server Engine and the Publisher use.
 
 /// Forge from Minecraft 1.17; every NeoForge version (they start at 1.20.2)
 pub fn supported(kind: LoaderKind, game: &str) -> bool {
     match kind {
-        LoaderKind::Forge => match numbers(game).as_deref() {
-            Some([1, minor, ..]) => *minor >= 17,
-            Some([year, ..]) => *year >= 25,
-            _ => false,
-        },
-        _ => is_release(game),
+        LoaderKind::Forge => forge::supported(game),
+        _ => dot_loader::is_release(game),
     }
 }
 
 /// The loader version to install: the manifest's, else the recommended one (network)
 pub fn resolve(kind: LoaderKind, game: &str, wanted: Option<&str>) -> GameResult<String> {
-    if !is_release(game) || !supported(kind, game) {
+    if !supported(kind, game) {
         return Err(GameError::UnknownVersion(format!("{} for {game}", kind.label())));
     }
     if let Some(v) = wanted.map(str::trim).filter(|v| !v.is_empty()) {
         // Forge versions are sometimes written with the game version in front (`26.3-66.1.9`)
-        let v = v.strip_prefix(&format!("{game}-")).unwrap_or(v);
-        return if safe_version(v) { Ok(v.to_owned()) } else { Err(unexpected("loader version")) };
+        let v = forge::without_game(v, game);
+        return if dot_loader::is_safe_version(v) { Ok(v.to_owned()) } else { Err(unexpected("loader version")) };
     }
     let picked = match kind {
-        LoaderKind::NeoForge => pick_neoforge(&game::fetch_json(NEOFORGE_VERSIONS)?, game),
-        LoaderKind::Forge => pick_forge(&game::fetch_json(FORGE_PROMOTIONS)?, game),
+        LoaderKind::NeoForge => neoforge::pick(&game::fetch_json(neoforge::VERSIONS_URL)?, game),
+        LoaderKind::Forge => forge::pick(&game::fetch_json(forge::PROMOTIONS_URL)?, game),
         LoaderKind::Fabric => None,
     };
     picked.ok_or_else(|| GameError::UnknownVersion(format!("{} for {game}", kind.label())))
@@ -136,18 +61,16 @@ pub fn resolve(kind: LoaderKind, game: &str, wanted: Option<&str>) -> GameResult
 /// The id of the version the installer leaves (`neoforge-26.3.0.119`, `26.3-forge-66.1.9`)
 pub fn version_id(kind: LoaderKind, game: &str, loader: &str) -> String {
     match kind {
-        LoaderKind::Forge => format!("{game}-forge-{loader}"),
-        _ => format!("neoforge-{loader}"),
+        LoaderKind::Forge => forge::client_id(game, loader),
+        _ => neoforge::client_id(loader),
     }
 }
 
 /// The official installer's address
 pub fn installer_url(kind: LoaderKind, game: &str, loader: &str) -> String {
     match kind {
-        LoaderKind::Forge => {
-            format!("{FORGE_MAVEN}net/minecraftforge/forge/{game}-{loader}/forge-{game}-{loader}-installer.jar")
-        }
-        _ => format!("{NEOFORGE_MAVEN}net/neoforged/neoforge/{loader}/neoforge-{loader}-installer.jar"),
+        LoaderKind::Forge => forge::installer_url(game, loader),
+        _ => neoforge::installer_url(loader),
     }
 }
 
@@ -155,8 +78,8 @@ pub fn installer_url(kind: LoaderKind, game: &str, loader: &str) -> String {
 
 fn library_hosts(kind: LoaderKind) -> [&'static str; 2] {
     match kind {
-        LoaderKind::Forge => ["maven.minecraftforge.net", MOJANG_LIBRARIES],
-        _ => ["maven.neoforged.net", MOJANG_LIBRARIES],
+        LoaderKind::Forge => [forge::HOST, MOJANG_LIBRARIES],
+        _ => [neoforge::HOST, MOJANG_LIBRARIES],
     }
 }
 
@@ -332,33 +255,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn neoforge_versions_follow_the_game() {
-        assert_eq!(neoforge_prefix("1.21.1").as_deref(), Some("21.1."));
-        assert_eq!(neoforge_prefix("1.21").as_deref(), Some("21.0."));
-        assert_eq!(neoforge_prefix("26.3").as_deref(), Some("26.3.0."));
-        assert_eq!(neoforge_prefix("26.3.1").as_deref(), Some("26.3.1."));
-        assert!(neoforge_prefix("26.3-rc1").is_none());
-        assert_eq!(neoforge_game("21.1.268").as_deref(), Some("1.21.1"));
-        assert_eq!(neoforge_game("21.0.167").as_deref(), Some("1.21"));
-        assert_eq!(neoforge_game("26.3.0.119").as_deref(), Some("26.3"));
-        assert_eq!(neoforge_game("26.3.1.4").as_deref(), Some("26.3.1"));
-        assert!(neoforge_game("0.25w14craftmine.3-beta").is_none());
-
-        let list = json!({"versions": ["21.1.1", "21.1.268", "21.10.5", "26.3.0.118", "26.3.0.119",
-            "26.3.0.120-beta", "26.3.1.1-beta", "26.3.0.121+snapshot", "0.25w14craftmine.3-beta"]});
-        assert_eq!(pick_neoforge(&list, "1.21.1").as_deref(), Some("21.1.268"));
-        assert_eq!(pick_neoforge(&list, "26.3").as_deref(), Some("26.3.0.119"));
-        // only betas yet: take the newest beta
-        assert_eq!(pick_neoforge(&list, "26.3.1").as_deref(), Some("26.3.1.1-beta"));
-        assert!(pick_neoforge(&list, "1.20.1").is_none());
-    }
-
-    #[test]
-    fn forge_promotions_and_support() {
-        let promos = json!({"promos": {"26.3-latest": "66.1.10", "26.3-recommended": "66.1.9", "1.21-latest": "51.0.33"}});
-        assert_eq!(pick_forge(&promos, "26.3").as_deref(), Some("66.1.9"));
-        assert_eq!(pick_forge(&promos, "1.21").as_deref(), Some("51.0.33"));
-        assert!(pick_forge(&promos, "1.20").is_none());
+    fn forge_support_and_wanted_versions() {
         assert!(supported(LoaderKind::Forge, "1.17.1") && supported(LoaderKind::Forge, "26.3"));
         assert!(!supported(LoaderKind::Forge, "1.16.5") && !supported(LoaderKind::Forge, "1.7.10"));
         assert!(matches!(resolve(LoaderKind::Forge, "1.16.5", Some("36.2.39")), Err(GameError::UnknownVersion(_))));
