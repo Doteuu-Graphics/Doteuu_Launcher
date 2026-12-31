@@ -4,7 +4,10 @@
 //! - Every path is checked before anything changes; one bad path rejects the whole manifest.
 //! - Files come from their `sources` in order and must match the size and every listed hash
 //!   (`sha256`/`sha512`). Downloads are cached by hash.
-//! - `enforce` files are kept identical; `initial` files are only placed when missing.
+//! - `enforce` files are kept identical; `initial` files are only placed when missing; `update`
+//!   files (a modpack's settings) are placed again only when the manifest's file changed (C-9).
+//! - A file can come out of a ZIP at its original address (`archives`, §2.9): the ZIP and the file
+//!   taken from it are both checked.
 //! - Older copies of files the launcher placed (a mod the server updated or dropped) are moved to
 //!   `.dot/replaced/<time>/`; only the last `KEEP_REPLACED` updates are kept there.
 //! - The player's own files that had to make room (anything in `managedDirectories` the manifest
@@ -18,7 +21,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use serde::{Deserialize, Serialize};
@@ -41,6 +44,10 @@ const MAX_FILE_BYTES: u64 = dot_manifest::MAX_FILE;
 const MAX_UNPACKED_BYTES: u64 = dot_manifest::MAX_UNPACKED;
 /// How the state file marks an archive folder
 const ARCHIVE_MARK: &str = "archive:";
+/// Files downloaded at the same time
+const PARALLEL_DOWNLOADS: usize = 6;
+/// Most archives one manifest may name (§2.9)
+const MAX_ARCHIVES: usize = 16;
 /// How many updates' worth of older files `.dot/replaced` keeps
 pub const KEEP_REPLACED: usize = 3;
 
@@ -65,13 +72,28 @@ fn invalid(m: impl Into<String>) -> SyncError {
 pub enum SyncPolicy {
     Enforce,
     Initial,
+    /// Placed when the manifest's file differs from the one placed last time (§3.1, C-9)
+    Update,
+}
+
+/// A ZIP at its original address that files are taken from (§2.9)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceArchive {
+    pub id: String,
+    pub reference: Reference,
 }
 
 /// One file of the manifest
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManifestFile {
     pub path: String,
+    /// Size, hashes and download addresses (for a file that only comes out of an archive: the
+    /// archive's address, see `inside`)
     pub reference: Reference,
+    /// Archive id and entry name, when the file is taken from an archive (§2.9)
+    pub inside: Option<(String, String)>,
+    /// `sources` also has an address of the file itself
+    pub direct: bool,
     pub sync: SyncPolicy,
     pub group: Option<String>,
     /// Display name (`meta.name`), when given
@@ -103,6 +125,7 @@ pub struct ClientManifest {
     /// (`fabric` | `neoforge` | `forge`, version) — version may be absent (the recommended one)
     pub loader: Option<(String, Option<String>)>,
     pub files: Vec<ManifestFile>,
+    pub archives: Vec<SourceArchive>,
     pub optional_groups: Vec<OptionalGroup>,
     pub managed: Vec<String>,
     pub protected: Vec<String>,
@@ -181,6 +204,43 @@ fn hex_ok(v: Option<&str>, len: usize) -> bool {
     v.is_none_or(|h| h.len() == len && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
 }
 
+/// `archives` (MANIFEST_V1 §2.9)
+fn source_archives(doc: &Value, base: &Location) -> Result<Vec<SourceArchive>, SyncError> {
+    let mut out: Vec<SourceArchive> = Vec::new();
+    for a in doc["archives"].as_array().into_iter().flatten() {
+        let id = str_field(a, "id")?;
+        if out.len() == MAX_ARCHIVES || out.iter().any(|x| x.id == id) {
+            return Err(invalid(format!("archives: too many, or {id:?} twice")));
+        }
+        let size = a["size"].as_u64().ok_or_else(|| invalid(format!("archive {id}: size is missing")))?;
+        let (sha256, sha512) = (a["hashes"]["sha256"].as_str(), a["hashes"]["sha512"].as_str());
+        if (sha256.is_none() && sha512.is_none()) || !hex_ok(sha256, 64) || !hex_ok(sha512, 128) {
+            return Err(invalid(format!("archive {id}: needs a lowercase sha256 or sha512")));
+        }
+        let mut locations = Vec::new();
+        for s in a["sources"].as_array().into_iter().flatten() {
+            if let Some(url) = s["url"].as_str() {
+                locations.push(resolve_reference_url(base, url).map_err(|e| invalid(format!("archive {id}: {e}")))?);
+            }
+        }
+        if locations.is_empty() {
+            return Err(invalid(format!("archive {id}: no source")));
+        }
+        let location = locations.remove(0);
+        out.push(SourceArchive {
+            id: id.to_owned(),
+            reference: Reference {
+                location,
+                mirrors: locations,
+                size,
+                sha256: sha256.map(str::to_owned),
+                sha512: sha512.map(str::to_owned),
+            },
+        });
+    }
+    Ok(out)
+}
+
 /// Reads and checks a Java client manifest. `base` is where the manifest came from
 /// (relative `sources` resolve against it).
 pub fn parse_client_manifest(bytes: &[u8], base: &Location) -> Result<ClientManifest, SyncError> {
@@ -236,6 +296,7 @@ pub fn parse_client_manifest(bytes: &[u8], base: &Location) -> Result<ClientMani
     let managed = list("managedDirectories", false)?;
     let protected = list("protectedPaths", true)?;
 
+    let archives = source_archives(&doc, base)?;
     let mut files = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for f in doc["files"].as_array().ok_or_else(|| invalid("files is missing"))? {
@@ -260,10 +321,22 @@ pub fn parse_client_manifest(bytes: &[u8], base: &Location) -> Result<ClientMani
             return Err(invalid(format!("{path}: needs a lowercase sha256 or sha512")));
         }
         let mut locations = Vec::new();
+        let mut inside = None;
         for s in f["sources"].as_array().into_iter().flatten() {
             if let Some(url) = s["url"].as_str() {
                 locations.push(resolve_reference_url(base, url).map_err(|e| invalid(format!("{path}: {e}")))?);
+            } else if let (Some(id), Some(entry)) = (s["archive"].as_str(), s["entry"].as_str()) {
+                check_path(entry, false).map_err(|e| invalid(format!("{path}: {e}")))?;
+                if !archives.iter().any(|a| a.id == id) {
+                    return Err(invalid(format!("{path}: unknown archive {id}")));
+                }
+                inside = inside.or(Some((id.to_owned(), entry.to_owned())));
             }
+        }
+        let direct = !locations.is_empty();
+        if let (false, Some((id, _))) = (direct, &inside) {
+            let archive = archives.iter().find(|a| &a.id == id).expect("checked above");
+            locations.push(archive.reference.location.clone());
         }
         if locations.is_empty() {
             return Err(invalid(format!("{path}: no source")));
@@ -277,6 +350,7 @@ pub fn parse_client_manifest(bytes: &[u8], base: &Location) -> Result<ClientMani
         let sync = match f["sync"].as_str() {
             None | Some("enforce") => SyncPolicy::Enforce,
             Some("initial") => SyncPolicy::Initial,
+            Some("update") if !archive => SyncPolicy::Update,
             Some(other) => return Err(invalid(format!("{path}: unknown sync {other}"))),
         };
         let location = locations.remove(0);
@@ -289,6 +363,8 @@ pub fn parse_client_manifest(bytes: &[u8], base: &Location) -> Result<ClientMani
                 sha256: sha256.map(str::to_owned),
                 sha512: sha512.map(str::to_owned),
             },
+            inside,
+            direct,
             sync,
             group,
             name: f["meta"]["name"].as_str().map(str::to_owned),
@@ -310,6 +386,7 @@ pub fn parse_client_manifest(bytes: &[u8], base: &Location) -> Result<ClientMani
         minecraft_version,
         loader,
         files,
+        archives,
         optional_groups: groups,
         managed,
         protected,
@@ -464,6 +541,11 @@ fn diff_states(before: &SyncState, after: &SyncState, first: bool) -> Changes {
             to: None,
         });
     }
+    // the many small files of a modpack share one name and version: say it once
+    for list in [&mut changes.added, &mut changes.updated, &mut changes.removed] {
+        let mut said: HashSet<(String, Option<String>, Option<String>)> = HashSet::new();
+        list.retain(|c| said.insert((c.name.clone(), c.from.clone(), c.to.clone())));
+    }
     changes
 }
 
@@ -511,6 +593,84 @@ fn io(e: std::io::Error, what: &Path) -> SyncError {
     SyncError::Io(format!("{}: {e}", what.display()))
 }
 
+/// Where the bytes of the manifest's files come from: downloads (kept in the cache, not in
+/// memory) and the archives opened for this sync
+struct Fetcher<'a> {
+    dirs: &'a DataDirs,
+    archives: HashMap<&'a str, Vec<u8>>,
+}
+
+impl Fetcher<'_> {
+    /// The file, checked against its size and hashes
+    fn bytes(&self, f: &ManifestFile) -> Result<Vec<u8>, SyncError> {
+        let failed = |message: String| SyncError::Download { path: f.path.clone(), message };
+        if f.direct {
+            match assets::fetch_verified(self.dirs, &f.reference, MAX_FILE_BYTES) {
+                Ok(bytes) => return Ok(bytes),
+                Err(e) if f.inside.is_none() => return Err(failed(e.to_string())),
+                Err(_) => {}
+            }
+        }
+        let (id, name) = f.inside.as_ref().expect("a file has an address or an archive");
+        let zip = self.archives.get(id.as_str()).ok_or_else(|| failed(format!("{id} was not downloaded")))?;
+        let bytes = archive_entry(zip, name, f.reference.size).map_err(failed)?;
+        if !assets::matches(&f.reference, &bytes) {
+            return Err(SyncError::Download { path: f.path.clone(), message: format!("{name} in {id} does not match its hash") });
+        }
+        Ok(bytes)
+    }
+}
+
+/// One file of a ZIP, at most `size` bytes
+fn archive_entry(zip: &[u8], name: &str, size: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    if size > MAX_FILE_BYTES {
+        return Err("the file is too large".into());
+    }
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(zip)).map_err(|e| e.to_string())?;
+    let entry = zip.by_name(name).map_err(|e| format!("{name}: {e}"))?;
+    let mut out = Vec::new();
+    entry.take(size + 1).read_to_end(&mut out).map_err(|e| format!("{name}: {e}"))?;
+    Ok(out)
+}
+
+/// Runs `job` for every item, a few at a time; `progress` is called on this thread. Stops at the
+/// first error or when cancelled.
+fn in_parallel<T: Sync>(
+    items: &[T],
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(),
+    job: impl Fn(&T) -> Result<(), SyncError> + Sync,
+) -> Result<(), SyncError> {
+    let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let (tx, rx) = std::sync::mpsc::channel::<Result<(), SyncError>>();
+    std::thread::scope(|scope| {
+        for _ in 0..PARALLEL_DOWNLOADS.min(items.len()) {
+            let (tx, next, stop, job) = (tx.clone(), &next, &stop, &job);
+            scope.spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                    let result = if cancel.load(Ordering::Relaxed) { Err(SyncError::Cancelled) } else { job(item) };
+                    if result.is_err() {
+                        stop.store(true, Ordering::Relaxed);
+                    }
+                    let _ = tx.send(result);
+                }
+            });
+        }
+        drop(tx);
+        let mut first_error = None;
+        for result in rx {
+            match result {
+                Ok(()) => progress(),
+                Err(e) => first_error = first_error.or(Some(e)),
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    })
+}
+
 /// Brings `game_dir` in line with the manifest. `enabled` lists the optional groups switched on.
 /// `progress(done, total)` counts files to fetch.
 pub fn apply(
@@ -552,6 +712,12 @@ pub fn apply(
             match f.sync {
                 SyncPolicy::Initial => target.is_file(),
                 SyncPolicy::Enforce => file_hash(&target, &f.reference).as_deref() == Some(&wanted_hash(&f.reference)),
+                // changed by the game or the player since: theirs stays until the manifest's file changes
+                SyncPolicy::Update => {
+                    target.is_file()
+                        && (previous.files.get(&f.path) == Some(&wanted_hash(&f.reference))
+                            || file_hash(&target, &f.reference).as_deref() == Some(&wanted_hash(&f.reference)))
+                }
             }
         };
         if ok {
@@ -561,18 +727,37 @@ pub fn apply(
         }
     }
 
-    // 2. fetch (verified, cached by hash) before changing anything
-    let mut fetched: Vec<(&ManifestFile, Vec<u8>)> = Vec::new();
-    progress(0, todo.len());
-    for (i, f) in todo.iter().enumerate() {
+    // 2. fetch (verified, cached by hash) before changing anything. The bytes stay in the cache,
+    // not in memory: a modpack is several hundred MB.
+    let archives: Vec<&SourceArchive> = manifest
+        .archives
+        .iter()
+        .filter(|a| todo.iter().any(|f| f.inside.as_ref().is_some_and(|(id, _)| *id == a.id)))
+        .collect();
+    let total = todo.len() + archives.len();
+    let mut done = 0;
+    progress(0, total);
+    let mut fetcher = Fetcher { dirs, archives: HashMap::new() };
+    for a in archives {
         if cancel.load(Ordering::Relaxed) {
             return Err(SyncError::Cancelled);
         }
-        let bytes = assets::fetch_verified(dirs, &f.reference, MAX_FILE_BYTES)
-            .map_err(|e| SyncError::Download { path: f.path.clone(), message: e.to_string() })?;
-        fetched.push((f, bytes));
-        progress(i + 1, todo.len());
+        let bytes = assets::fetch_verified(dirs, &a.reference, MAX_FILE_BYTES)
+            .map_err(|e| SyncError::Download { path: a.id.clone(), message: e.to_string() })?;
+        fetcher.archives.insert(&a.id, bytes);
+        done += 1;
+        progress(done, total);
     }
+    in_parallel(
+        &todo,
+        cancel,
+        &mut || {
+            done += 1;
+            progress(done, total);
+        },
+        |f| fetcher.bytes(f).map(drop),
+    )?;
+    let changing: HashSet<&str> = todo.iter().map(|f| f.path.as_str()).collect();
 
     // 3. move aside what should go
     let wanted_paths: HashSet<String> = wanted.iter().map(|f| f.path.to_lowercase()).collect();
@@ -594,7 +779,7 @@ pub fn apply(
             continue;
         }
         let unchanged = hash_any(&target).is_some_and(|(a, b)| &a == hash || &b == hash);
-        let was_enforce = manifest.files.iter().find(|f| f.path.eq_ignore_ascii_case(path)).is_none_or(|f| f.sync == SyncPolicy::Enforce);
+        let was_enforce = manifest.files.iter().find(|f| f.path.eq_ignore_ascii_case(path)).is_none_or(|f| f.sync != SyncPolicy::Initial);
         if unchanged && was_enforce {
             to_remove.push(path.clone());
         } else if !all_listed.contains(&path.to_lowercase()) {
@@ -648,7 +833,8 @@ pub fn apply(
     let mut state = SyncState::default();
     for f in &wanted {
         let target = game_dir.join(&f.path);
-        if let Some((_, bytes)) = fetched.iter().find(|(x, _)| x.path == f.path)
+        let bytes = if changing.contains(f.path.as_str()) { Some(fetcher.bytes(f)?) } else { None };
+        if let Some(bytes) = &bytes
             && f.archive
         {
             // check everything first, then replace the folder as a whole
@@ -663,7 +849,7 @@ pub fn apply(
             }
             extract_zip(bytes, &target)?;
             report.placed += 1;
-        } else if let Some((_, bytes)) = fetched.iter().find(|(x, _)| x.path == f.path) {
+        } else if let Some(bytes) = &bytes {
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| io(e, parent))?;
             }
@@ -687,7 +873,7 @@ pub fn apply(
             std::fs::rename(&tmp, &target).map_err(|e| io(e, &target))?;
             report.placed += 1;
         }
-        if f.sync == SyncPolicy::Enforce {
+        if f.sync != SyncPolicy::Initial {
             let mark = if f.archive { ARCHIVE_MARK } else { "" };
             state.files.insert(f.path.clone(), format!("{mark}{}", wanted_hash(&f.reference)));
             state.meta.insert(
@@ -1021,5 +1207,75 @@ mod tests {
         std::fs::read_dir(dir)
             .map(|it| it.flatten().map(|e| if e.path().is_dir() { walk(&e.path()) } else { 1 }).sum())
             .unwrap_or(0)
+    }
+
+    /// A modpack ZIP at its own address: files are taken from it, settings follow `update` (C-9)
+    #[test]
+    fn takes_modpack_files_from_the_original_archive() {
+        use std::io::Write as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let site = tmp.path().join("site");
+        std::fs::create_dir_all(&site).unwrap();
+        let pack = |name: &str, files: &[(&str, &[u8])]| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            let mut zip = zip::ZipWriter::new(&mut out);
+            for (n, b) in files {
+                zip.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap();
+                zip.write_all(b).unwrap();
+            }
+            zip.finish().unwrap();
+            let bytes = out.into_inner();
+            std::fs::write(site.join(name), &bytes).unwrap();
+            format!(
+                r#"{{"id":"pack","size":{},"hashes":{{"sha256":"{}"}},"sources":[{{"url":"{name}"}}]}}"#,
+                bytes.len(),
+                hex::encode(Sha256::digest(&bytes))
+            )
+        };
+        let from_pack = |path: &str, bytes: &[u8], sync: &str| {
+            format!(
+                r#"{{"path":"{path}","size":{},"hashes":{{"sha256":"{}"}},"sync":"{sync}","meta":{{"name":"Pack files","version":"1"}},"sources":[{{"archive":"pack","entry":"overrides/{path}"}}]}}"#,
+                bytes.len(),
+                hex::encode(Sha256::digest(bytes))
+            )
+        };
+        let base = Location::File(site.join("client.json"));
+        let manifest = |archive: &str, files: &str| {
+            let text = String::from_utf8(manifest_json(files)).unwrap().replacen("\"files\"", &format!("\"archives\":[{archive}],\"files\""), 1);
+            parse_client_manifest(text.as_bytes(), &base)
+        };
+        let dirs = DataDirs::at(tmp.path().join("data"));
+        let game = tmp.path().join("game");
+        let run = |m: &ClientManifest| apply(&dirs, &game, m, &HashSet::new(), &|_, _| {}, &AtomicBool::new(false));
+
+        let v1 = pack("v1.mrpack", &[("overrides/config/a.toml", b"a=1"), ("overrides/config/b.toml", b"b=1"), ("overrides/resourcepacks/r.zip", b"rp")]);
+        let files = [from_pack("config/a.toml", b"a=1", "update"), from_pack("config/b.toml", b"b=1", "update"), from_pack("resourcepacks/r.zip", b"rp", "enforce")].join(",");
+        let m1 = manifest(&v1, &files).unwrap();
+        assert_eq!(run(&m1).unwrap().placed, 3);
+        assert_eq!(std::fs::read(game.join("config/a.toml")).unwrap(), b"a=1");
+        // the game rewrites its settings: they stay; a damaged pack file is put back
+        std::fs::write(game.join("config/a.toml"), b"a=mine").unwrap();
+        std::fs::write(game.join("config/b.toml"), b"b=mine").unwrap();
+        std::fs::write(game.join("resourcepacks/r.zip"), b"xx").unwrap();
+        assert_eq!(run(&m1).unwrap().placed, 1);
+        assert_eq!(std::fs::read(game.join("config/a.toml")).unwrap(), b"a=mine");
+        assert_eq!(std::fs::read(game.join("resourcepacks/r.zip")).unwrap(), b"rp");
+        // the pack changes one of them: only that one is replaced, the old one is kept aside
+        let v2 = pack("v2.mrpack", &[("overrides/config/a.toml", b"a=2"), ("overrides/config/b.toml", b"b=1")]);
+        let m2 = manifest(&v2, &[from_pack("config/a.toml", b"a=2", "update"), from_pack("config/b.toml", b"b=1", "update")].join(",")).unwrap();
+        let r = run(&m2).unwrap();
+        assert_eq!((r.placed, r.removed.clone()), (1, vec!["resourcepacks/r.zip".to_owned()]));
+        assert_eq!(r.changes.updated.len(), 1);
+        assert_eq!(std::fs::read(game.join("config/a.toml")).unwrap(), b"a=2");
+        assert_eq!(std::fs::read(game.join("config/b.toml")).unwrap(), b"b=mine");
+        // refused: an entry that is not what the manifest says, a missing entry, an unknown archive
+        std::fs::remove_file(game.join("config/a.toml")).unwrap();
+        let wrong = manifest(&v2, &from_pack("config/a.toml", b"a=9", "update")).unwrap();
+        assert!(matches!(run(&wrong), Err(SyncError::Download { .. })));
+        assert!(!game.join("config/a.toml").exists());
+        let missing = manifest(&v2, &from_pack("config/none.toml", b"a=2", "update")).unwrap();
+        assert!(run(&missing).is_err());
+        assert!(manifest(&v2.replace("\"id\":\"pack\"", "\"id\":\"other\""), &from_pack("config/a.toml", b"a=2", "update")).is_err());
+        assert!(manifest(&v2, &from_pack("config/a.toml", b"a=2", "update").replace("overrides/", "../")).is_err());
     }
 }

@@ -711,10 +711,14 @@ pub fn fetch_limited(location: &Location, limit: u64) -> Result<Vec<u8>, LoadErr
             })
         }
         Location::Remote(url) => {
+            // a silent server fails fast; the body gets time for its size (at least 256 KiB/s),
+            // so a modpack of a few hundred MB also arrives on a slow line
             let agent: ureq::Agent = ureq::Agent::config_builder()
                 .https_only(true)
                 .max_redirects(5)
-                .timeout_global(Some(Duration::from_secs(20)))
+                .timeout_connect(Some(Duration::from_secs(15)))
+                .timeout_recv_response(Some(Duration::from_secs(20)))
+                .timeout_global(Some(Duration::from_secs(40 + limit / (256 * 1024))))
                 .user_agent(crate::brand::USER_AGENT)
                 .build()
                 .into();
