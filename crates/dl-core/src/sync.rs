@@ -1210,6 +1210,25 @@ mod tests {
     }
 
     /// A modpack ZIP at its own address: files are taken from it, settings follow `update` (C-9)
+    /// Applies a real client manifest, downloads included, and applies it again:
+    /// `DOT_MANIFEST=<client-….json> DOT_OUT=<empty folder> cargo test -p dl-core real_manifest -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn applies_a_real_manifest() {
+        let file = std::path::PathBuf::from(std::env::var("DOT_MANIFEST").expect("DOT_MANIFEST"));
+        let out = std::path::PathBuf::from(std::env::var("DOT_OUT").expect("DOT_OUT"));
+        let m = parse_client_manifest(&std::fs::read(&file).unwrap(), &Location::File(file.clone())).unwrap();
+        let (dirs, game) = (DataDirs::at(out.join("data")), out.join("game"));
+        let run = || {
+            let start = std::time::Instant::now();
+            let r = apply(&dirs, &game, &m, &HashSet::new(), &|_, _| {}, &AtomicBool::new(false)).unwrap();
+            println!("placed {} removed {} changes {:?} in {:?}", r.placed, r.removed.len(), r.changes.added.len(), start.elapsed());
+            r
+        };
+        assert_eq!(run().placed, m.files.len());
+        assert_eq!(run().placed, 0);
+    }
+
     #[test]
     fn takes_modpack_files_from_the_original_archive() {
         use std::io::Write as _;
