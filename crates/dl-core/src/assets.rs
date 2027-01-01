@@ -97,7 +97,13 @@ pub fn fetch_verified(dirs: &DataDirs, reference: &Reference, limit: u64) -> Res
         let _ = std::fs::remove_file(&path);
     }
     let mut last_error = None;
-    for location in std::iter::once(&reference.location).chain(&reference.mirrors) {
+    let locations = || std::iter::once(&reference.location).chain(&reference.mirrors);
+    // every address once, then once more: one dropped connection must not stop a whole modpack
+    let again = locations().filter(|l| matches!(l, Location::Remote(_)));
+    for (i, location) in locations().chain(again).enumerate() {
+        if i == 1 + reference.mirrors.len() {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
         match fetch_limited(location, reference.size) {
             Ok(bytes) if matches(reference, &bytes) => {
                 if let Some(parent) = path.parent()

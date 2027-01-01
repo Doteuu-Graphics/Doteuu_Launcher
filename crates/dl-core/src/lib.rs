@@ -19,6 +19,7 @@ pub mod memory;
 pub mod notices;
 pub mod paths;
 pub mod options_txt;
+mod parallel;
 pub mod servers_dat;
 pub mod settings;
 pub mod skins;

@@ -451,17 +451,19 @@ fn still_known(told: Option<&(Maintenance, i64)>, now: i64) -> Option<Maintenanc
     (m.is_shown(now) && (m.ends_at.is_some() || now - heard < FORGET_SECS)).then(|| m.clone())
 }
 
+/// Nobody looks: a game runs or the window is minimized
+fn unseen(state: AppState) -> bool {
+    let size = *Platform::get().current_window().root_size.peek();
+    matches!(*state.play.peek(), crate::play::PlayState::Started) || size.width < 1. || size.height < 1.
+}
+
 fn schedule_watch(mut state: AppState, generation: u64) {
     let Some(server) = state.chosen() else { return };
     let now = status::unix_now();
     let shown = still_known(state.maintenance.peek().get(&server.id), now);
-    // nobody looks while a game runs or the window is minimized: no asking, no moving clock
-    let unseen = move || {
-        let size = *Platform::get().current_window().root_size.peek();
-        matches!(*state.play.peek(), crate::play::PlayState::Started) || size.width < 1. || size.height < 1.
-    };
+    // unseen: no asking, no moving clock
     let seconds = match &shown {
-        _ if unseen() => UNSEEN_SECS,
+        _ if unseen(state) => UNSEEN_SECS,
         Some(m) => m.next_change(now).min(ASK_IN_MAINTENANCE_SECS as u64),
         None => ASK_SECS as u64,
     };
@@ -471,7 +473,7 @@ fn schedule_watch(mut state: AppState, generation: u64) {
             if *state.watch_gen.peek() != generation {
                 return;
             }
-            if unseen() {
+            if unseen(state) {
                 return schedule_watch(state, generation);
             }
             let before = now;
@@ -503,6 +505,9 @@ fn schedule_notice_refresh(state: AppState, generation: u64, source: Location) {
             if *state.notice_gen.peek() != generation {
                 return;
             }
+            if unseen(state) {
+                return schedule_notice_refresh(state, generation, source);
+            }
             let fetch = source.clone();
             background(
                 move || notices::load_index(&boot().dirs, &fetch),
@@ -533,8 +538,10 @@ fn schedule_slide(mut state: AppState, generation: u64, seconds: u64, count: usi
             if *state.slide_gen.peek() != generation {
                 return;
             }
-            let next = (*state.slide.peek() + 1) % count;
-            state.slide.set(next);
+            if !unseen(state) {
+                let next = (*state.slide.peek() + 1) % count;
+                state.slide.set(next);
+            }
             schedule_slide(state, generation, seconds, count);
         },
     );

@@ -2,7 +2,7 @@
 
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use dl_core::{
@@ -20,6 +20,9 @@ use crate::{
     boot,
     memory_view::MemoryWarning,
 };
+
+/// Counts the games started, so an older one that closes does not end the state of the newest
+static GAMES: AtomicU64 = AtomicU64::new(0);
 
 /// Largest client manifest the launcher reads
 const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
@@ -101,6 +104,9 @@ fn newest(server: &Server, now: &Distribution) -> Option<Server> {
 /// was published before. When it cannot be read, the list on screen is good enough.
 pub fn start(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
     let mut play = state.play;
+    if play.peek().busy() {
+        return;
+    }
     play.set(PlayState::Checking);
     let Ok(source) = list_source(state) else { return launch(state, server, cancel) };
     background(
@@ -111,7 +117,9 @@ pub fn start(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
             }
             let Ok(loaded) = list else { return launch(state, server, cancel) };
             let now = newest(&server, &loaded.distribution);
-            let same = matches!(&*state.servers.peek(), ServerList::Ready(shown) if shown.distribution == loaded.distribution);
+            let same = matches!(&*state.servers.peek(), ServerList::Ready(shown)
+                // a list shown with "no internet" is replaced even when nothing else changed
+                if shown.stale_because.is_none() && shown.distribution == loaded.distribution);
             if !same {
                 show_servers(state, loaded);
             }
@@ -151,7 +159,8 @@ fn launch(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
     let changes: Arc<std::sync::Mutex<Option<sync::Changes>>> = Arc::default();
     let changes_out = changes.clone();
     background(
-        move || -> Result<(), PlayError> {
+        move || -> Result<std::process::Child, PlayError> {
+            let stopped = || if flag.load(Ordering::Relaxed) { Err(PlayError::Sync(SyncError::Cancelled)) } else { Ok(()) };
             let dirs = &boot().dirs;
             let bytes = assets::fetch_verified(dirs, &channel.manifest, MAX_MANIFEST_BYTES)
                 .map_err(|e| PlayError::Manifest(e.to_string()))?;
@@ -188,10 +197,12 @@ fn launch(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
             if let Ok(mut out) = changes_out.lock() {
                 *out = Some(report.changes);
             }
+            stopped()?;
             let account = account.ok_or(PlayError::NoAccount)?;
             let _ = tx.unbounded_send(PlayState::SigningIn);
             let client_id = auth::client_id().ok_or(PlayError::Account(AccountError::Auth(AuthError::NotConfigured)))?;
             let session = accounts::os_store(dirs).resume(client_id, &account.uuid).map_err(PlayError::Account)?;
+            stopped()?;
             let join = format!("{}:{}", server.host, server.port);
             let (program, args, dir) = game::launch_command(&LaunchInput {
                 java: &prepared.java,
@@ -211,7 +222,6 @@ fn launch(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
                 .args(args)
                 .current_dir(dir)
                 .spawn()
-                .map(|_| ())
                 .map_err(|e| PlayError::Spawn(e.to_string()))
         },
         move |result| {
@@ -228,7 +238,20 @@ fn launch(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
                 platform.with_window(Platform::window_id(), |w| w.set_minimized(true));
             }
             play.set(match result {
-                Ok(()) => PlayState::Started,
+                Ok(mut game) => {
+                    let this = GAMES.fetch_add(1, Ordering::Relaxed) + 1;
+                    // "게임을 실행했어요" ends with the game: the status, slides and updates go on
+                    background(
+                        move || game.wait(),
+                        move |_| {
+                            let mut play = state.play;
+                            if GAMES.load(Ordering::Relaxed) == this && *play.peek() == PlayState::Started {
+                                play.set(PlayState::Idle);
+                            }
+                        },
+                    );
+                    PlayState::Started
+                }
                 Err(PlayError::Memory(warning)) => {
                     warning.open(state);
                     PlayState::Idle

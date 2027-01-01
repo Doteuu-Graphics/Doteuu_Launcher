@@ -96,6 +96,11 @@ fn install(state: AppState) {
         update.write().error = Some("게임을 끈 뒤에 업데이트해 주세요.".into());
         return;
     }
+    // the launcher quits to update: not in the middle of placing a server's files
+    if state.play.peek().busy() {
+        update.write().error = Some("서버 준비가 끝난 뒤에 업데이트해 주세요.".into());
+        return;
+    }
     {
         let mut u = update.write();
         u.installing = true;

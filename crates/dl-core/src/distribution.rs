@@ -696,10 +696,24 @@ pub fn fetch(location: &Location) -> Result<Vec<u8>, LoadError> {
 
 /// Downloads or reads a file, refusing anything larger than `limit` bytes.
 pub fn fetch_limited(location: &Location, limit: u64) -> Result<Vec<u8>, LoadError> {
-    // the body gets time for its size (at least 256 KiB/s), so a modpack of a few hundred MB
-    // also arrives on a slow line
-    fetch_within(location, limit, Duration::from_secs(40 + limit / (256 * 1024)))
+    // the body gets time for its size (at least 96 KiB/s: several files share the line), so a
+    // modpack of a few hundred MB also arrives on a slow one
+    fetch_within(location, limit, Duration::from_secs(40 + limit / (96 * 1024)))
 }
+
+/// One for all downloads: files from the same host share their connections
+static AGENT: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
+    // a silent server fails fast
+    ureq::Agent::config_builder()
+        .https_only(true)
+        .max_redirects(5)
+        .max_idle_connections_per_host(6)
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_recv_response(Some(Duration::from_secs(20)))
+        .user_agent(crate::brand::USER_AGENT)
+        .build()
+        .into()
+});
 
 /// Like [`fetch_limited`], giving up after `within`.
 fn fetch_within(location: &Location, limit: u64, within: Duration) -> Result<Vec<u8>, LoadError> {
@@ -718,18 +732,11 @@ fn fetch_within(location: &Location, limit: u64, within: Duration) -> Result<Vec
             })
         }
         Location::Remote(url) => {
-            // a silent server fails fast
-            let agent: ureq::Agent = ureq::Agent::config_builder()
-                .https_only(true)
-                .max_redirects(5)
-                .timeout_connect(Some(Duration::from_secs(15)))
-                .timeout_recv_response(Some(Duration::from_secs(20)))
-                .timeout_global(Some(within))
-                .user_agent(crate::brand::USER_AGENT)
-                .build()
-                .into();
-            let mut response = agent
+            let mut response = AGENT
                 .get(url.as_str())
+                .config()
+                .timeout_global(Some(within))
+                .build()
                 .call()
                 .map_err(|e| LoadError::Download(e.to_string()))?;
             response

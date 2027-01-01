@@ -378,7 +378,8 @@ pub fn parse_client_manifest(bytes: &[u8], base: &Location) -> Result<ClientMani
     }
     // A path must not be a folder of another path (mods/a.jar and mods/a.jar/b)
     for a in &seen {
-        if seen.iter().any(|b| b.starts_with(&format!("{a}/"))) {
+        let folder = format!("{a}/");
+        if seen.iter().any(|b| b.starts_with(&folder)) {
             return Err(invalid(format!("{a} is both a file and a folder")));
         }
     }
@@ -686,7 +687,13 @@ pub fn apply(
 ) -> Result<SyncReport, SyncError> {
     let dot = game_dir.join(DOT_DIR);
     let state_path = dot.join("sync-state.json");
-    let previous_bytes = std::fs::read(&state_path).ok();
+    // a record that is there but cannot be read right now must not look like "nothing placed yet":
+    // that would put the pack's settings over the player's
+    let previous_bytes = match std::fs::read(&state_path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(io(e, &state_path)),
+    };
     let first = previous_bytes.is_none();
     let had_options = game_dir.join("options.txt").exists();
     let previous: SyncState = previous_bytes.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -706,9 +713,12 @@ pub fn apply(
         .collect();
     let mut todo = Vec::new();
     let mut report = SyncReport::default();
-    for f in &wanted {
+    let up_to_date = |f: &&ManifestFile| {
+        if cancel.load(Ordering::Relaxed) {
+            return true;
+        }
         let target = game_dir.join(&f.path);
-        let ok = if f.archive {
+        if f.archive {
             // a folder: the record says which ZIP was unpacked there
             let unpacked = previous.files.get(&f.path).map(String::as_str) == Some(&format!("{ARCHIVE_MARK}{}", wanted_hash(&f.reference)));
             target.is_dir() && (f.sync == SyncPolicy::Initial || unpacked)
@@ -723,7 +733,13 @@ pub fn apply(
                             || file_hash(&target, &f.reference).as_deref() == Some(&wanted_hash(&f.reference)))
                 }
             }
-        };
+        }
+    };
+    let checked = crate::parallel::map(&wanted, up_to_date);
+    if cancel.load(Ordering::Relaxed) {
+        return Err(SyncError::Cancelled);
+    }
+    for (f, ok) in wanted.iter().zip(checked) {
         if ok {
             report.kept += 1;
         } else {
@@ -888,9 +904,11 @@ pub fn apply(
     }
 
     // 5. record
-    std::fs::create_dir_all(&dot).map_err(|e| io(e, &dot))?;
-    let text = serde_json::to_vec_pretty(&state).expect("state serializes");
-    std::fs::write(&state_path, text).map_err(|e| io(e, &state_path))?;
+    if first || state != previous {
+        std::fs::create_dir_all(&dot).map_err(|e| io(e, &dot))?;
+        let text = serde_json::to_vec_pretty(&state).expect("state serializes");
+        write_whole(&state_path, &text).map_err(|e| io(e, &state_path))?;
+    }
     let kept_aside = std::mem::take(&mut report.changes.kept_aside);
     report.changes = diff_states(&previous, &state, first);
     report.changes.kept_aside = kept_aside;
@@ -908,6 +926,17 @@ pub fn apply(
         crate::servers_dat::merge(game_dir, &dot, list).map_err(|e| io(e, &game_dir.join("servers.dat")))?;
     }
     Ok(report)
+}
+
+/// Replaces a file as a whole: after a crash or on a full disk the old one is still there
+fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let tmp = path.with_extension("json.part");
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, path)
 }
 
 /// §3.2: every entry path passes §2.4, no links, total size within `limit`
@@ -1157,6 +1186,59 @@ mod tests {
         assert_eq!(r.changes.removed.len(), 1);
         // older copies are kept under .dot/replaced
         assert!(walk(&game.join(".dot/replaced")) >= 2);
+    }
+
+    #[test]
+    fn a_stopped_or_unreadable_sync_changes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let site = tmp.path().join("site");
+        std::fs::create_dir_all(site.join("objects")).unwrap();
+        let pack = b"from the pack";
+        std::fs::write(site.join("objects").join(hex::encode(Sha256::digest(pack))), pack).unwrap();
+        let base = Location::File(site.join("client.json"));
+        let dirs = DataDirs::at(tmp.path().join("data"));
+        let game = tmp.path().join("game");
+        let m = parse_client_manifest(&manifest_json(&entry("config/a.txt", pack, r#","sync":"update""#)), &base).unwrap();
+        let run = |stop: bool| apply(&dirs, &game, &m, &HashSet::new(), &|_, _| {}, &AtomicBool::new(stop));
+        assert!(matches!(run(true), Err(SyncError::Cancelled)));
+        assert!(!game.join("config/a.txt").exists());
+        run(false).unwrap();
+        std::fs::write(game.join("config/a.txt"), b"the player's").unwrap();
+
+        // nothing to fetch: still stops when asked, and the record is not written again
+        let record = game.join(".dot/sync-state.json");
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        std::fs::File::options().write(true).open(&record).unwrap().set_modified(old).unwrap();
+        assert!(matches!(run(true), Err(SyncError::Cancelled)));
+        run(false).unwrap();
+        assert_eq!(std::fs::metadata(&record).unwrap().modified().unwrap(), old);
+
+        // a record that cannot be read is not "nothing placed yet": the player's settings stay
+        std::fs::remove_file(&record).unwrap();
+        std::fs::create_dir(&record).unwrap();
+        assert!(matches!(run(false), Err(SyncError::Io(_))));
+        assert_eq!(std::fs::read(game.join("config/a.txt")).unwrap(), b"the player's");
+    }
+
+    /// `DL_TIME_DIR=<folder> cargo test -p dl-core --release times_hashing -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measures a real folder"]
+    fn times_hashing() {
+        let root = PathBuf::from(std::env::var("DL_TIME_DIR").unwrap());
+        let (mut files, mut stack) = (Vec::new(), vec![root]);
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                if e.file_type().unwrap().is_dir() { stack.push(e.path()) } else { files.push(e.path()) }
+            }
+        }
+        for round in 0..2 {
+            let t = std::time::Instant::now();
+            let one = files.iter().filter_map(|f| hash_any(f)).count();
+            let single = t.elapsed();
+            let t = std::time::Instant::now();
+            let many = crate::parallel::map(&files, |f| hash_any(f)).into_iter().flatten().count();
+            println!("round {round}: {one} files one by one {single:?}, {many} on threads {:?}", t.elapsed());
+        }
     }
 
     #[test]

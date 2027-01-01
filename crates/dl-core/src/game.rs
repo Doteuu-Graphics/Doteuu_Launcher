@@ -257,7 +257,10 @@ fn fetch_one(agent: &ureq::Agent, d: &Download, done: &AtomicU64) -> GameResult<
 /// Brings every file up to date, `DOWNLOAD_THREADS` at a time. `progress(done, total)` in bytes.
 pub fn download_all(items: &[Download], progress: &(dyn Fn(u64, u64) + Sync), cancel: &AtomicBool) -> GameResult<()> {
     let mut seen = std::collections::HashSet::new();
-    let missing: Vec<&Download> = items.iter().filter(|d| seen.insert(d.path.clone())).filter(|d| !is_present(d)).collect();
+    let listed: Vec<&Download> = items.iter().filter(|d| seen.insert(d.path.clone())).collect();
+    // thousands of files to hash: on a few threads
+    let present = crate::parallel::map(&listed, |d| cancel.load(Ordering::Relaxed) || is_present(d));
+    let missing: Vec<&Download> = listed.into_iter().zip(present).filter(|(_, ok)| !ok).map(|(d, _)| d).collect();
     let total: u64 = missing.iter().map(|d| d.size).sum();
     let done = AtomicU64::new(0);
     let next = AtomicUsize::new(0);
@@ -520,19 +523,16 @@ pub fn runtime_plan(dirs: &GameDirs, component: &str) -> GameResult<(Vec<Downloa
         if rel.split('/').any(|p| p == ".." || p.is_empty()) || rel.starts_with('/') {
             return Err(unexpected("runtime path"));
         }
-        match file["type"].as_str() {
-            Some("file") => {
-                let (url, sha1, size) = file_ref(&file["downloads"]["raw"], "runtime file")?;
-                downloads.push(Download {
-                    url,
-                    path: home.join(rel),
-                    sha1,
-                    size,
-                    executable: file["executable"].as_bool().unwrap_or(false),
-                });
-            }
-            // Folders are made as needed; links (macOS bundles) are not needed to run java
-            _ => {}
+        // Folders are made as needed; links (macOS bundles) are not needed to run java
+        if file["type"] == "file" {
+            let (url, sha1, size) = file_ref(&file["downloads"]["raw"], "runtime file")?;
+            downloads.push(Download {
+                url,
+                path: home.join(rel),
+                sha1,
+                size,
+                executable: file["executable"].as_bool().unwrap_or(false),
+            });
         }
     }
     let exe = if cfg!(windows) { "bin/javaw.exe" } else { "bin/java" };
