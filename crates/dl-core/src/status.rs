@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use crate::distribution::Edition;
+use crate::{distribution::Edition, maintenance::Maintenance};
 
 pub const TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_STATUS_JSON: usize = 256 * 1024;
@@ -31,6 +31,8 @@ pub struct Status {
     pub motd: Vec<String>,
     pub version: Option<String>,
     pub latency_ms: u32,
+    /// Running or announced maintenance (Java servers with the Dot Maintenance mod or engine)
+    pub maintenance: Option<Maintenance>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -59,6 +61,11 @@ pub fn query(edition: Edition, host: &str, port: u16) -> Result<Status, StatusEr
         Edition::Java => java(addr, host, port),
         Edition::Bedrock => bedrock(addr),
     }
+}
+
+/// This PC's clock in Unix seconds
+pub fn unix_now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 /// Removes Minecraft formatting codes (`§` followed by one character).
@@ -191,6 +198,7 @@ pub fn parse_java_status(json: &[u8], latency_ms: u32) -> Result<Status, StatusE
             .and_then(|v| v.as_str())
             .map(strip_formatting),
         latency_ms,
+        maintenance: value.get("dotMaintenance").and_then(|m| Maintenance::parse(m, unix_now())),
     })
 }
 
@@ -251,6 +259,7 @@ pub fn parse_bedrock_pong(packet: &[u8], latency_ms: u32) -> Result<Status, Stat
         motd,
         version: field(3).map(str::to_owned),
         latency_ms,
+        maintenance: None,
     })
 }
 
@@ -273,7 +282,8 @@ mod tests {
             let mut skip = vec![0u8; len as usize];
             socket.read_exact(&mut skip).unwrap();
             let json = r#"{"version":{"name":"1.21.1","protocol":767},"players":{"max":50,"online":12},
-                "description":{"text":"§a도트 야생","extra":[{"text":"\n§7주말 이벤트 중"}]}}"#;
+                "description":{"text":"§a도트 야생","extra":[{"text":"\n§7주말 이벤트 중"}]},
+                "dotMaintenance":{"schemaVersion":1,"state":"active","kind":"emergency","now":"2027-01-02T05:10:00Z","endsAt":null}}"#;
             let mut payload = vec![0x00];
             write_varint(&mut payload, json.len() as i32);
             payload.extend_from_slice(json.as_bytes());
@@ -285,6 +295,7 @@ mod tests {
         assert_eq!(status.max_players, Some(50));
         assert_eq!(status.motd, vec!["도트 야생".to_string(), "주말 이벤트 중".to_string()]);
         assert_eq!(status.version.as_deref(), Some("1.21.1"));
+        assert!(status.maintenance.is_some_and(|m| m.emergency && m.is_active(unix_now())));
     }
 
     #[test]

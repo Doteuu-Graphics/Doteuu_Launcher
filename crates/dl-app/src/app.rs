@@ -8,6 +8,7 @@ use dl_core::{
     Settings, ThemePreference, assets,
     distribution::{self, Loaded, Location, Server, Source},
     notices::{self, Doc, Notice},
+    maintenance::Maintenance,
     status::{self, Status},
 };
 use freya::prelude::*;
@@ -117,6 +118,14 @@ pub struct AppState {
     pub slide: State<usize>,
     pub slide_gen: State<u64>,
     pub live: State<HashMap<String, Live>>,
+    /// Maintenance each server last told about, and when. Kept while it does not answer (it is
+    /// often off then)
+    pub maintenance: State<HashMap<String, (Maintenance, i64)>>,
+    /// Now, for the time left on screen; moves only while a maintenance is shown
+    pub clock: State<i64>,
+    /// Counter that stops older watch timers, and when the chosen server was last asked
+    pub watch_gen: State<u64>,
+    pub asked_at: State<i64>,
     pub notices: State<Notices>,
     /// The server `notices` belongs to
     pub notices_of: State<Option<String>>,
@@ -178,6 +187,7 @@ impl AppState {
         let id = server.id.clone();
         update_settings(self.settings, self.problem, move |s| s.last_server = Some(id));
         self.refresh_live(server);
+        self.watch();
         self.load_notices(server);
         self.load_options(server);
         self.load_slides(server);
@@ -281,16 +291,47 @@ impl AppState {
         if !self.live.peek().contains_key(&id) {
             self.live.write().insert(id.clone(), Live::Checking);
         }
+        self.clock.set_if_modified(status::unix_now());
+        if self.chosen().is_some_and(|s| s.id == id) {
+            self.asked_at.set(status::unix_now());
+        }
         background(
             move || status::query(edition, &host, port),
             move |result| {
                 let live = match result {
-                    Ok(status) => Live::Online(status),
+                    Ok(status) => {
+                        let now = status::unix_now();
+                        let changed = self.maintenance.peek().get(&id).map(|(m, _)| m) != status.maintenance.as_ref();
+                        match status.maintenance.clone() {
+                            Some(m) => _ = self.maintenance.write().insert(id.clone(), (m, now)),
+                            None if changed => _ = self.maintenance.write().remove(&id),
+                            None => {}
+                        }
+                        if changed {
+                            self.clock.set_if_modified(now);
+                            self.watch();
+                        }
+                        Live::Online(status)
+                    }
                     Err(e) => Live::Offline(e.to_string()),
                 };
                 self.live.write().insert(id, live);
             },
         );
+    }
+
+    /// The maintenance to show for a server now (running, or starting within a day)
+    pub fn maintenance_of(&self, id: &str) -> Option<(Maintenance, i64)> {
+        let now = *self.clock.read();
+        still_known(self.maintenance.read().get(id), now).map(|m| (m, now))
+    }
+
+    /// Keeps the time left moving and asks the chosen server again now and then, so a
+    /// maintenance that starts, changes or ends shows up by itself. Replaces an older timer.
+    fn watch(mut self) {
+        let generation = *self.watch_gen.peek() + 1;
+        self.watch_gen.set(generation);
+        schedule_watch(self, generation);
     }
 
     pub fn load_notices(mut self, server: &Server) {
@@ -384,6 +425,59 @@ impl AppState {
             },
         );
     }
+}
+
+/// How often the chosen server is asked again: while it is in maintenance, and otherwise
+const ASK_IN_MAINTENANCE_SECS: i64 = 30;
+const ASK_SECS: i64 = 180;
+/// How often to look whether the window is seen again
+const UNSEEN_SECS: u64 = 15;
+
+/// A maintenance without a known end is forgotten when the server has been silent this long
+const FORGET_SECS: i64 = 3600;
+
+fn still_known(told: Option<&(Maintenance, i64)>, now: i64) -> Option<Maintenance> {
+    let (m, heard) = told?;
+    (m.is_shown(now) && (m.ends_at.is_some() || now - heard < FORGET_SECS)).then(|| m.clone())
+}
+
+fn schedule_watch(mut state: AppState, generation: u64) {
+    let Some(server) = state.chosen() else { return };
+    let now = status::unix_now();
+    let shown = still_known(state.maintenance.peek().get(&server.id), now);
+    // nobody looks while a game runs or the window is minimized: no asking, no moving clock
+    let unseen = move || {
+        let size = *Platform::get().current_window().root_size.peek();
+        matches!(*state.play.peek(), crate::play::PlayState::Started) || size.width < 1. || size.height < 1.
+    };
+    let seconds = match &shown {
+        _ if unseen() => UNSEEN_SECS,
+        Some(m) => m.next_change(now).min(ASK_IN_MAINTENANCE_SECS as u64),
+        None => ASK_SECS as u64,
+    };
+    background(
+        move || std::thread::sleep(std::time::Duration::from_secs(seconds)),
+        move |_| {
+            if *state.watch_gen.peek() != generation {
+                return;
+            }
+            if unseen() {
+                return schedule_watch(state, generation);
+            }
+            let before = now;
+            let now = status::unix_now();
+            if shown.is_some() {
+                state.clock.set_if_modified(now);
+            }
+            // just started or just over: ask right away
+            let turned = shown.as_ref().is_some_and(|m| m.is_active(before) != m.is_active(now));
+            let every = if shown.is_some() { ASK_IN_MAINTENANCE_SECS } else { ASK_SECS };
+            if turned || now - *state.asked_at.peek() >= every {
+                state.refresh_live(&server);
+            }
+            schedule_watch(state, generation);
+        },
+    );
 }
 
 /// How often an open launcher looks for new or changed notices
@@ -510,6 +604,7 @@ pub fn reload_servers(mut state: AppState) {
             state.servers.set(ServerList::Ready(Box::new(loaded)));
             if let Some(server) = state.chosen() {
                 state.refresh_live(&server);
+                state.watch();
                 state.load_notices(&server);
                 state.load_options(&server);
                 state.load_slides(&server);
@@ -607,6 +702,10 @@ pub fn app() -> impl IntoElement {
         icons: use_state(HashMap::new),
         slide: use_state(|| 0),
         slide_gen: use_state(|| 0),
+        maintenance: use_state(HashMap::new),
+        clock: use_state(status::unix_now),
+        watch_gen: use_state(|| 0),
+        asked_at: use_state(|| 0),
         live: use_state(HashMap::new),
         notices: use_state(|| Notices::None),
         notices_of: use_state(|| None),

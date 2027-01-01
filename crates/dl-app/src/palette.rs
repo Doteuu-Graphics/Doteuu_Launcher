@@ -45,6 +45,8 @@ pub struct Palette {
     pub glass_strong: Color,
     /// Server-online dot.
     pub online: Color,
+    /// Maintenance
+    pub warn: Color,
 }
 
 impl Palette {
@@ -67,6 +69,7 @@ impl Palette {
             glass: Color::from_rgb(255, 255, 255).with_a(20),
             glass_strong: Color::from_rgb(255, 255, 255).with_a(38),
             online: Color::from_rgb(120, 220, 120),
+            warn: Color::from_rgb(244, 190, 92),
         }
     }
 
@@ -120,6 +123,7 @@ impl Palette {
             glass: Color::from_rgb(0, 0, 0).with_a(14),
             glass_strong: Color::from_rgb(0, 0, 0).with_a(28),
             online: Color::from_rgb(40, 150, 60),
+            warn: Color::from_rgb(168, 106, 8),
         }
     }
 

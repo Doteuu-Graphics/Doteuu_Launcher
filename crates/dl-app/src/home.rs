@@ -4,6 +4,7 @@
 use bytes::Bytes;
 use dl_core::{
     distribution::{Edition, Server},
+    maintenance::Maintenance,
     notices::Notice,
 };
 use freya::{animation::*, elements::image::ImageHandle, prelude::*};
@@ -458,6 +459,10 @@ impl Component for Hero {
             }
             Some(Live::Offline(_)) => (p.danger, "오프라인 (응답 없음)".to_owned(), vec![]),
         };
+        let maintenance = state.maintenance_of(&server.id);
+        let active = maintenance.as_ref().is_some_and(|(m, now)| m.is_active(*now));
+        // the panel below says it all; the MOTD only repeats it
+        let (dot, status_text, motd) = if active { (p.warn, "점검 중".to_owned(), vec![]) } else { (dot, status_text, motd) };
         let refresh = {
             let server = server.clone();
             move |_| state.refresh_live(&server)
@@ -507,15 +512,16 @@ impl Component for Hero {
                     .child(rect().width(Size::px(9.)).height(Size::px(9.)).corner_radius(5.).background(dot))
                     .child(label().text(status_text).font_size(13.5).color(p.text).max_lines(1)),
             )
-            .child(
+            .children(maintenance.map(|(m, now)| maintenance_panel(p, &m, now)))
+            .children((!active).then(|| {
                 rect()
                     .width(Size::fill())
                     .height(Size::px(MOTD_HEIGHT))
                     .spacing(2.)
                     .children(motd.into_iter().take(2).map(|line| {
                         label().text(line).font_size(15.).color(p.text).max_lines(1).max_width(Size::px(640.))
-                    })),
-            )
+                    }))
+            }))
             .child(if bedrock_elsewhere {
                 // D-L3: Bedrock only runs on Windows; elsewhere explain how to join.
                 rect()
@@ -556,6 +562,20 @@ impl Component for Hero {
                 bedrock_area(p, self.state, server.clone(), self.live.clone())
             })
     }
+}
+
+/// What kind of maintenance, how long it still takes and why (Core SERVER_ADDONS §2.3)
+fn maintenance_panel(p: Palette, m: &Maintenance, now: i64) -> Element {
+    rect()
+        .width(Size::px(PROGRESS_WIDTH))
+        .spacing(6.)
+        .padding(Gaps::new_symmetric(12., 16.))
+        .corner_radius(14.)
+        .background(p.surface.with_a(210))
+        .child(label().text(m.title(now)).font_size(15.).font_weight(FontWeight::BOLD).color(p.warn).max_lines(1))
+        .child(label().text(m.timing(now)).font_size(14.).font_weight(FontWeight::SEMI_BOLD).color(p.text).max_lines(1))
+        .children(m.message.clone().map(|text| label().text(text).font_size(13.).color(p.text).max_lines(4)))
+        .into_element()
 }
 
 /// Bedrock server on Windows (L4): Play puts the server into the game's Servers tab and opens
@@ -1494,6 +1514,10 @@ impl Component for PickerRow {
                 },
             ),
             Some(Live::Offline(_)) => (p.danger, "오프라인".to_owned()),
+        };
+        let (dot, status) = match state.maintenance_of(&self.server.id) {
+            Some((m, now)) if m.is_active(now) => (p.warn, m.short(now)),
+            _ => (dot, status),
         };
         let s = &self.server;
         rect()
