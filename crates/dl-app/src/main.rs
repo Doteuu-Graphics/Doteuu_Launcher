@@ -5,6 +5,7 @@ mod update_view;
 mod anim;
 mod app;
 mod home;
+mod memory_view;
 mod notice_view;
 mod pages;
 mod play;

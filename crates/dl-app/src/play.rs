@@ -15,7 +15,7 @@ use dl_core::{
 };
 use freya::prelude::*;
 
-use crate::{app::{AppState, background}, boot};
+use crate::{app::{AppState, background}, boot, memory_view::MemoryWarning};
 
 /// Largest client manifest the launcher reads
 const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
@@ -51,6 +51,8 @@ enum PlayError {
     Game(GameError),
     Account(AccountError),
     Spawn(String),
+    /// Not an error: the player is asked first, and the next Play starts
+    Memory(Box<MemoryWarning>),
 }
 
 fn text(e: &PlayError) -> PlayState {
@@ -62,7 +64,7 @@ fn text(e: &PlayError) -> PlayState {
         PlayError::Manifest(m) => PlayState::Failed(format!("서버의 게임 구성을 불러오지 못했어요 ({m}).")),
         PlayError::Sync(SyncError::Download { path, .. }) => PlayState::Failed(format!("서버 파일({path})을 받지 못했어요. 잠시 뒤 다시 시도해 주세요.")),
         // the player asked for it: back to idle, not an error
-        PlayError::Sync(SyncError::Cancelled) | PlayError::Game(GameError::Cancelled) => PlayState::Idle,
+        PlayError::Memory(_) | PlayError::Sync(SyncError::Cancelled) | PlayError::Game(GameError::Cancelled) => PlayState::Idle,
         PlayError::Sync(e) => PlayState::Failed(format!("서버 파일을 맞추지 못했어요 ({e}).")),
         PlayError::Game(GameError::Network(_)) => failed("게임 파일을 받지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요."),
         PlayError::Game(GameError::Checksum(f)) => PlayState::Failed(format!("받은 파일({f})이 공식 파일과 달라요. 다시 시도해 주세요.")),
@@ -89,10 +91,11 @@ fn text(e: &PlayError) -> PlayState {
 /// Starts preparing and launching. Progress and the result land in `state.play`.
 pub fn start(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
     let mut play = state.play;
-    let (memory_mb, hide) = {
+    let (chosen_memory, noted, hide) = {
         let s = state.settings.read();
-        (s.game_memory_mb.clamp(1024, 32_768), s.hide_while_playing)
+        (s.chosen_memory(), s.memory_noted.clone(), s.hide_while_playing)
     };
+    let told = state.memory_told.read().clone();
     // Files can be prepared before signing in; the account is checked right before launching
     let account = state.accounts.read().active_account().cloned();
     let Some(channel) = server.channels.get(server.default_channel).cloned() else {
@@ -118,6 +121,11 @@ pub fn start(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
             let bytes = assets::fetch_verified(dirs, &channel.manifest, MAX_MANIFEST_BYTES)
                 .map_err(|e| PlayError::Manifest(e.to_string()))?;
             let manifest = sync::parse_client_manifest(&bytes, &channel.manifest.location).map_err(PlayError::Sync)?;
+            // before any download: would the game get the memory this server asks for?
+            let (memory_mb, warning) = MemoryWarning::check(&server.id, &server.name, chosen_memory, manifest.memory);
+            if let Some(warning) = warning.filter(|w| !w.told(&told, &noted)) {
+                return Err(PlayError::Memory(Box::new(warning)));
+            }
             let gdirs = GameDirs::new(dirs);
             // Download hosts are not asked about (decision E-016): the player chose this
             // administrator's server list, and every file is checked against its size and hash.
@@ -186,6 +194,10 @@ pub fn start(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
             }
             play.set(match result {
                 Ok(()) => PlayState::Started,
+                Err(PlayError::Memory(warning)) => {
+                    warning.open(state);
+                    PlayState::Idle
+                }
                 Err(e) => text(&e),
             })
         },

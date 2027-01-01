@@ -6,7 +6,10 @@
 //!   and defaults are used, instead of refusing to start.
 //! - Writes go to a temporary file first and then replace the old one.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -52,8 +55,13 @@ pub struct Settings {
     pub close_behavior: CloseBehavior,
     /// Server id picked last time, shown first on the next start.
     pub last_server: Option<String>,
-    /// Memory for Minecraft: Java Edition (MiB, `-Xmx`)
+    /// Memory for Minecraft: Java Edition (MiB, `-Xmx`), used when `game_memory_auto` is off
     pub game_memory_mb: u32,
+    /// Give each server what it asks for, as far as the PC can (see [`crate::memory`])
+    pub game_memory_auto: bool,
+    /// Servers the player was already told run better with more memory, and with which amounts
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub memory_noted: BTreeMap<String, String>,
     /// Server list address the player typed (used only when the administrator fixed none:
     /// no `launcher.json`, no build-time address) — decision D-L13
     pub distribution: Option<String>,
@@ -63,8 +71,12 @@ pub struct Settings {
     pub update_prerelease: bool,
 }
 
-/// Choices offered for [`Settings::game_memory_mb`]
-pub const GAME_MEMORY_CHOICES: [u32; 5] = [2048, 3072, 4096, 6144, 8192];
+impl Settings {
+    /// The amount the player chose; `None` = automatic
+    pub fn chosen_memory(&self) -> Option<u32> {
+        (!self.game_memory_auto).then_some(self.game_memory_mb)
+    }
+}
 
 impl Default for Settings {
     fn default() -> Self {
@@ -77,7 +89,9 @@ impl Default for Settings {
             hide_while_playing: true,
             close_behavior: CloseBehavior::Quit,
             last_server: None,
-            game_memory_mb: 4096,
+            game_memory_mb: crate::memory::DEFAULT_MB,
+            game_memory_auto: true,
+            memory_noted: BTreeMap::new(),
             distribution: None,
             update_auto_check: true,
             update_prerelease: false,
@@ -114,6 +128,11 @@ impl SettingsStore {
         match serde_json::from_str::<Settings>(text.trim_start_matches('\u{feff}')) {
             Ok(mut settings) => {
                 settings.version = SETTINGS_VERSION;
+                // written before "automatic" existed: an amount other than the default was the
+                // player's choice
+                if !text.contains("\"gameMemoryAuto\"") {
+                    settings.game_memory_auto = settings.game_memory_mb == crate::memory::DEFAULT_MB;
+                }
                 Ok(settings)
             }
             Err(_) => {
@@ -173,6 +192,19 @@ mod tests {
         let loaded = store.load().unwrap();
         assert_eq!(loaded.theme, ThemePreference::Light);
         assert_eq!(loaded.language, "ko");
+    }
+
+    #[test]
+    fn an_older_file_keeps_the_memory_the_player_chose() {
+        let (_dir, store) = store();
+        for (mb, chosen) in [(4096, None), (6144, Some(6144))] {
+            std::fs::write(store.path(), format!("{{\"gameMemoryMb\":{mb}}}")).unwrap();
+            assert_eq!(store.load().unwrap().chosen_memory(), chosen);
+        }
+        // chosen later, even the default amount stays
+        let settings = Settings { game_memory_auto: false, ..Settings::default() };
+        store.save(&settings).unwrap();
+        assert_eq!(store.load().unwrap().chosen_memory(), Some(4096));
     }
 
     #[test]

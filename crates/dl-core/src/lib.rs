@@ -15,6 +15,7 @@ pub mod fabric;
 pub mod forge;
 pub mod game;
 pub mod maintenance;
+pub mod memory;
 pub mod notices;
 pub mod paths;
 pub mod options_txt;

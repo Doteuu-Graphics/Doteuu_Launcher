@@ -144,6 +144,11 @@ pub struct AppState {
     pub play_cancel: State<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Optional groups of each server's client manifest: (group, on)
     pub options: State<HashMap<String, Vec<(dl_core::sync::OptionalGroup, bool)>>>,
+    /// Game memory each server asks for, from its client manifest
+    pub wanted_memory: State<HashMap<String, dl_core::memory::Wanted>>,
+    /// The "not enough game memory" window, and what it told about in this run (server, amounts)
+    pub memory_warning: State<Option<crate::memory_view::MemoryWarning>>,
+    pub memory_told: State<Vec<(String, String)>>,
     /// What the last sync of each server changed (from `.dot/last-changes.json` or this run)
     pub changes: State<HashMap<String, dl_core::sync::SavedChanges>>,
     /// The "바뀐 내용" window is open
@@ -259,7 +264,8 @@ impl AppState {
         );
     }
 
-    /// Reads the server's client manifest (verified, cached) for its optional groups
+    /// Reads the server's client manifest (verified, cached) for its optional groups and the
+    /// game memory it asks for
     pub fn load_options(mut self, server: &Server) {
         let Some(channel) = server.channels.get(server.default_channel).cloned() else { return };
         if server.edition != dl_core::distribution::Edition::Java {
@@ -272,13 +278,17 @@ impl AppState {
                 let manifest = dl_core::sync::parse_client_manifest(&bytes, &channel.manifest.location).ok()?;
                 let game_dir = dl_core::game::GameDirs::new(&boot().dirs).instance(&id);
                 let on = dl_core::sync::enabled_groups(&game_dir, &manifest);
-                Some((id, manifest.optional_groups.into_iter().map(|g| {
+                Some((id, manifest.memory, manifest.optional_groups.into_iter().map(|g| {
                     let enabled = on.contains(&g.id);
                     (g, enabled)
                 }).collect::<Vec<_>>()))
             },
             move |result| {
-                if let Some((id, groups)) = result {
+                if let Some((id, memory, groups)) = result {
+                    match memory {
+                        Some(wanted) => self.wanted_memory.write().insert(id.clone(), wanted),
+                        None => self.wanted_memory.write().remove(&id),
+                    };
                     self.options.write().insert(id, groups);
                 }
             },
@@ -718,6 +728,9 @@ pub fn app() -> impl IntoElement {
         play: use_state(|| crate::play::PlayState::Idle),
         play_cancel: use_state(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))),
         options: use_state(HashMap::new),
+        wanted_memory: use_state(HashMap::new),
+        memory_warning: use_state(|| None),
+        memory_told: use_state(Vec::new),
         changes: use_state(HashMap::new),
         changes_open: use_state(|| false),
         splash: use_state(|| true),
@@ -850,6 +863,7 @@ pub fn app() -> impl IntoElement {
         })
         .children((*state.picker_open.read()).then(|| home::ServerPicker { p, state }.into_element()))
         .children((*state.changes_open.read()).then(|| home::ChangesModal { p, state }.into_element()))
+        .children(state.memory_warning.read().clone().map(|warning| crate::memory_view::MemoryModal { p, state, warning }.into_element()))
         .children(state.update.read().open.then(|| crate::update_view::UpdateModal { p, state }.into_element()))
         .child(crate::splash::Splash {
             p,

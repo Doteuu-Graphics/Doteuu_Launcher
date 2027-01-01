@@ -86,9 +86,10 @@ pub fn chip(p: Palette, text: impl Into<String>, key: bool) -> impl IntoElement 
 pub fn setting_row(
     p: Palette,
     title: &'static str,
-    description: &'static str,
+    description: impl Into<std::borrow::Cow<'static, str>>,
     control: impl IntoElement,
 ) -> impl IntoElement {
+    let description = description.into();
     rect()
         .width(Size::fill())
         .horizontal()

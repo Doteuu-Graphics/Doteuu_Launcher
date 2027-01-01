@@ -133,6 +133,8 @@ pub struct ClientManifest {
     pub server_list: Option<Vec<crate::servers_dat::ServerEntry>>,
     /// Game option keys for `options.txt` (§6.6)
     pub options: Option<crate::options_txt::GameOptions>,
+    /// Memory the game should get (§6.7)
+    pub memory: Option<crate::memory::Wanted>,
 }
 
 /// `options` (MANIFEST_V1 §6.6)
@@ -392,6 +394,7 @@ pub fn parse_client_manifest(bytes: &[u8], base: &Location) -> Result<ClientMani
         protected,
         server_list: server_list(&doc)?,
         options: game_options(&doc)?,
+        memory: crate::memory::parse(&doc).map_err(invalid)?,
     })
 }
 
@@ -997,6 +1000,19 @@ mod tests {
             hex::encode(Sha256::digest(bytes)),
             hex::encode(Sha256::digest(bytes))
         )
+    }
+
+    #[test]
+    fn reads_the_game_memory() {
+        let base = Location::File(PathBuf::from("/m/client.json"));
+        let with = |memory: &str| {
+            let text = String::from_utf8(manifest_json("")).unwrap().replacen("\"files\"", &format!("\"memory\":{memory},\"files\""), 1);
+            parse_client_manifest(text.as_bytes(), &base)
+        };
+        assert_eq!(parse_client_manifest(&manifest_json(""), &base).unwrap().memory, None);
+        let wanted = with(r#"{"minimumMb":6144,"recommendedMb":8192}"#).unwrap().memory.unwrap();
+        assert_eq!((wanted.minimum, wanted.recommended), (Some(6144), Some(8192)));
+        assert!(with(r#"{"recommendedMb":8}"#).is_err());
     }
 
     #[test]

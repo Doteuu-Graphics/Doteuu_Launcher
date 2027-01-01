@@ -10,6 +10,7 @@ use dl_core::{
     accounts::{self, AccountError, AccountList},
     auth::{self, AuthError, XboxProblem},
     distribution::Origin,
+    memory,
 };
 use freya::prelude::*;
 
@@ -325,6 +326,17 @@ impl Component for SettingsPage {
         };
         let fixed = matches!(&boot().source, Ok(Some(_)));
         let dirs = &boot().dirs;
+        // what the chosen server gets and asks for
+        let chosen_memory = current.chosen_memory();
+        let chosen_server = self.state.chosen();
+        let wanted = chosen_server.as_ref().and_then(|s| self.state.wanted_memory.read().get(&s.id).copied());
+        let given = memory::text(memory::for_game(chosen_memory, wanted, memory::pc_gb()));
+        let pc = memory::pc_gb().map(|gb| format!(" · 이 PC {gb}GB")).unwrap_or_default();
+        let memory_note = match (&chosen_server, wanted) {
+            (Some(server), Some(wanted)) => format!("{}에 {given} ({}{pc})", server.name, crate::memory_view::wanted_text(wanted)),
+            _ if chosen_memory.is_none() => format!("서버가 정한 만큼, 정하지 않은 서버는 {given}{pc}"),
+            _ => format!("모드가 많으면 늘려요{pc}"),
+        };
         page(
             p,
             enter,
@@ -376,14 +388,26 @@ impl Component for SettingsPage {
                 .child(setting_row(
                     p,
                     "게임 메모리",
-                    "모드가 많으면 늘려요 (PC 메모리의 절반까지)",
-                    SegmentedButton::new().children(dl_core::settings::GAME_MEMORY_CHOICES.into_iter().map(move |mb| {
-                        ButtonSegment::new()
-                            .selected(current.game_memory_mb == mb)
-                            .on_press(move |_| update_settings(settings, problem, |s| s.game_memory_mb = mb))
-                            .child(format!("{}GB", mb / 1024))
-                            .into_element()
-                    })),
+                    memory_note,
+                    SegmentedButton::new()
+                        .child(
+                            ButtonSegment::new()
+                                .selected(chosen_memory.is_none())
+                                .on_press(move |_| update_settings(settings, problem, |s| s.game_memory_auto = true))
+                                .child("자동"),
+                        )
+                        .children(memory::choices(memory::pc_gb(), chosen_memory).into_iter().map(move |mb| {
+                            ButtonSegment::new()
+                                .selected(chosen_memory == Some(mb))
+                                .on_press(move |_| {
+                                    update_settings(settings, problem, |s| {
+                                        s.game_memory_auto = false;
+                                        s.game_memory_mb = mb;
+                                    })
+                                })
+                                .child(memory::text(mb))
+                                .into_element()
+                        })),
                 ))
                 .child(setting_row(
                     p,
