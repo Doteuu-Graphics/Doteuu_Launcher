@@ -7,6 +7,9 @@
 
 use std::{io, path::Path};
 
+/// What a modpack with the "Default Options" mod starts players with
+const DEFAULT_OPTIONS: &str = "config/defaultoptions/options.txt";
+
 /// Keys from the manifest, in a stable order
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GameOptions {
@@ -60,7 +63,9 @@ pub fn merge(game_dir: &Path, options: &GameOptions, fresh: bool) -> io::Result<
     let path = game_dir.join("options.txt");
     let text = match std::fs::read(&path) {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        // the "Default Options" mod copies its file only when there is no options.txt: start from it,
+        // or the modpack's resource packs and sound levels would be lost
+        Err(e) if e.kind() == io::ErrorKind::NotFound => std::fs::read_to_string(game_dir.join(DEFAULT_OPTIONS)).unwrap_or_default(),
         Err(e) => return Err(e),
     };
     if let Some(next) = merged(&text, options, fresh) {
@@ -103,6 +108,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         merge(dir.path(), &opts(&[("lang", "ko_kr")], &[]), true).unwrap();
         assert_eq!(std::fs::read_to_string(dir.path().join("options.txt")).unwrap(), "lang:ko_kr\n");
+        // a modpack's own defaults are kept under the admin's
+        std::fs::remove_file(dir.path().join("options.txt")).unwrap();
+        std::fs::create_dir_all(dir.path().join("config/defaultoptions")).unwrap();
+        std::fs::write(dir.path().join(DEFAULT_OPTIONS), "version:3955\nresourcePacks:[\"a\"]\nguiScale:3\n").unwrap();
+        merge(dir.path(), &opts(&[("lang", "ko_kr")], &[("guiScale", "2")]), true).unwrap();
+        let out = std::fs::read_to_string(dir.path().join("options.txt")).unwrap();
+        assert_eq!(out, "version:3955\nresourcePacks:[\"a\"]\nguiScale:2\nlang:ko_kr\n");
         assert!(valid_key("key_key.attack") && !valid_key("a:b") && !valid_key(""));
         assert!(!valid_value("a\nb"));
     }
