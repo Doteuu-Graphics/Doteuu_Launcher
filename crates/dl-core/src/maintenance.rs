@@ -115,9 +115,10 @@ fn span(secs: i64) -> String {
     parts.join(" ")
 }
 
-/// `14:30`, or `1월 2일 05:00` when it is not today
+/// `14:30`, or `1월 2일 05:00` when it is not today. To the nearest minute: the way through the
+/// network shifts the server's times by a second or two, and 14:29:58 must not become 14:29.
 fn clock(at: i64, now: i64) -> String {
-    let t = local(at);
+    let t = local(at + 30);
     let time = format!("{:02}:{:02}", t.hour, t.minute);
     if (t.month, t.day) == { let n = local(now); (n.month, n.day) } { time } else { format!("{}월 {}일 {time}", t.month, t.day) }
 }
@@ -183,6 +184,15 @@ mod tests {
         assert_eq!(m.message.as_deref(), Some("월드를 고치고 있어요."));
         assert!(m.is_over(NOW + 32 * 60));
         assert_eq!((m.next_change(NOW), m.next_change(NOW + 1900)), (1, 1));
+    }
+
+    #[test]
+    fn a_slow_answer_does_not_move_the_end_by_a_minute() {
+        let end = NOW + 32 * 60;
+        let exact = clock(end, NOW);
+        // every time zone is a whole number of quarter hours away from UTC
+        assert!(["02", "17", "32", "47"].iter().any(|m| exact.ends_with(m)), "{exact}");
+        assert_eq!((clock(end - 2, NOW), clock(end + 2, NOW)), (exact.clone(), exact));
     }
 
     #[test]
