@@ -9,13 +9,17 @@ use dl_core::{
     accounts::{self, AccountError},
     assets,
     auth::{self, AuthError},
-    distribution::Server,
+    distribution::{self, Distribution, Server},
     game::{self, GameDirs, GameError, LaunchInput},
     sync::{self, SyncError},
 };
 use freya::prelude::*;
 
-use crate::{app::{AppState, background}, boot, memory_view::MemoryWarning};
+use crate::{
+    app::{AppState, ServerList, background, list_source, show_servers},
+    boot,
+    memory_view::MemoryWarning,
+};
 
 /// Largest client manifest the launcher reads
 const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
@@ -88,8 +92,39 @@ fn text(e: &PlayError) -> PlayState {
     }
 }
 
-/// Starts preparing and launching. Progress and the result land in `state.play`.
+/// The same server in the list as it is now. `None`: the administrator took it out.
+fn newest(server: &Server, now: &Distribution) -> Option<Server> {
+    now.servers.iter().find(|s| s.id == server.id).cloned()
+}
+
+/// Play: the list is read again first, so a launcher left open never starts the game with what
+/// was published before. When it cannot be read, the list on screen is good enough.
 pub fn start(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
+    let mut play = state.play;
+    play.set(PlayState::Checking);
+    let Ok(source) = list_source(state) else { return launch(state, server, cancel) };
+    background(
+        move || distribution::load_newest(&boot().dirs, &source),
+        move |list| {
+            if cancel.swap(false, Ordering::Relaxed) {
+                return play.set(PlayState::Idle);
+            }
+            let Ok(loaded) = list else { return launch(state, server, cancel) };
+            let now = newest(&server, &loaded.distribution);
+            let same = matches!(&*state.servers.peek(), ServerList::Ready(shown) if shown.distribution == loaded.distribution);
+            if !same {
+                show_servers(state, loaded);
+            }
+            match now {
+                Some(server) => launch(state, server, cancel),
+                None => play.set(PlayState::Failed(format!("{} 서버가 목록에서 빠졌어요. 다른 서버를 골라 주세요.", server.name))),
+            }
+        },
+    );
+}
+
+/// Starts preparing and launching. Progress and the result land in `state.play`.
+fn launch(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
     let mut play = state.play;
     let (chosen_memory, noted, hide) = {
         let s = state.settings.read();
@@ -288,4 +323,25 @@ pub fn start_bedrock(state: AppState, name: String, host: String, port: u16, ver
             });
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dl_core::distribution::Location;
+
+    fn list(bytes: &str) -> Distribution {
+        distribution::parse(bytes.as_bytes(), &Location::File("list.json".into())).unwrap()
+    }
+
+    #[test]
+    fn play_takes_the_server_from_the_newest_list() {
+        let example = include_str!("../../dl-core/tests/fixtures/distribution.json");
+        let before = list(example).servers[0].clone();
+        let after = list(&example.replace("25565", "25570"));
+        assert_ne!(after.servers[0], before);
+        assert_eq!(newest(&before, &after), Some(after.servers[0].clone()));
+        let gone = Distribution { servers: Vec::new(), ..after };
+        assert_eq!(newest(&before, &gone), None);
+    }
 }

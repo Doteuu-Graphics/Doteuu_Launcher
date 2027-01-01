@@ -572,20 +572,27 @@ fn apply_images(state: AppState, found: ServerImages, fresh: bool) {
     }
 }
 
+/// Where the server list comes from, or what to show when there is no usable address.
+pub fn list_source(state: AppState) -> Result<Source, ServerList> {
+    let bad = |e: &dyn std::fmt::Display| ServerList::BadSource(e.to_string());
+    match &boot().source {
+        Ok(Some(source)) => Ok(source.clone()),
+        // nothing fixed by the administrator: the address the player typed (D-L13)
+        Ok(None) => match state.settings.peek().distribution.as_deref() {
+            Some(typed) => dl_core::distribution::player_source(typed).map_err(|e| bad(&e)),
+            None => Err(ServerList::NotConfigured),
+        },
+        Err(e) => Err(bad(e)),
+    }
+}
+
 /// Loads the server list, then banners, the chosen server's status and its notices.
 /// While a list is already on screen it stays there until the new one arrives (and stays
 /// if the new one cannot be loaded), so a reload never blanks the launcher.
 pub fn reload_servers(mut state: AppState) {
-    let typed = state.settings.peek().distribution.clone();
-    let source: Source = match &boot().source {
-        Ok(Some(source)) => source.clone(),
-        // nothing fixed by the administrator: the address the player typed (D-L13)
-        Ok(None) => match typed.as_deref().map(dl_core::distribution::player_source) {
-            Some(Ok(source)) => source,
-            Some(Err(e)) => return state.servers.set(ServerList::BadSource(e.to_string())),
-            None => return state.servers.set(ServerList::NotConfigured),
-        },
-        Err(e) => return state.servers.set(ServerList::BadSource(e.to_string())),
+    let source = match list_source(state) {
+        Ok(source) => source,
+        Err(problem) => return state.servers.set(problem),
     };
     let shown = matches!(*state.servers.peek(), ServerList::Ready(_));
     if !shown {
@@ -605,54 +612,59 @@ pub fn reload_servers(mut state: AppState) {
                 }
                 Err(e) => return state.servers.set(ServerList::Failed(e.to_string())),
             };
-            let wanted: Vec<_> = loaded
-                .distribution
-                .servers
-                .iter()
-                .map(|s| (s.id.clone(), s.banners.first().cloned(), s.icon.clone()))
-                .collect();
-            state.servers.set(ServerList::Ready(Box::new(loaded)));
-            if let Some(server) = state.chosen() {
-                state.refresh_live(&server);
-                state.watch();
-                state.load_notices(&server);
-                state.load_options(&server);
-                state.load_slides(&server);
-                state.load_changes(&server);
+            show_servers(state, loaded);
+        },
+    );
+}
+
+/// Puts a list on screen, with everything that belongs to it.
+pub fn show_servers(mut state: AppState, loaded: Loaded) {
+    let wanted: Vec<_> = loaded
+        .distribution
+        .servers
+        .iter()
+        .map(|s| (s.id.clone(), s.banners.first().cloned(), s.icon.clone()))
+        .collect();
+    state.servers.set(ServerList::Ready(Box::new(loaded)));
+    if let Some(server) = state.chosen() {
+        state.refresh_live(&server);
+        state.watch();
+        state.load_notices(&server);
+        state.load_options(&server);
+        state.load_slides(&server);
+        state.load_changes(&server);
+    }
+    // Banners and icons are decoration: failures only mean the gradient or letter stays.
+    // The copies kept from last time show at once; the web ones replace them when they differ.
+    let cached = wanted.clone();
+    background(
+        move || {
+            let read = |img: Option<dl_core::distribution::Image>| {
+                img.and_then(|i| assets::cached_image(&boot().dirs, &i)).map(Bytes::from)
+            };
+            cached
+                .into_iter()
+                .map(|(id, banner, icon)| (id, read(banner), read(icon)))
+                .collect::<ServerImages>()
+        },
+        move |found| apply_images(state, found, false),
+    );
+    background(
+        move || {
+            let fetch = |img: Option<dl_core::distribution::Image>| {
+                img.and_then(|i| assets::fetch_image(&boot().dirs, &i).ok()).map(Bytes::from)
+            };
+            wanted
+                .into_iter()
+                .map(|(id, banner, icon)| (id, fetch(banner), fetch(icon)))
+                .collect::<ServerImages>()
+        },
+        move |found| {
+            apply_images(state, found, true);
+            let mut fetched = state.images_fetched;
+            if !*fetched.peek() {
+                fetched.set(true);
             }
-            // Banners and icons are decoration: failures only mean the gradient or letter stays.
-            // The copies kept from last time show at once; the web ones replace them when they differ.
-            let cached = wanted.clone();
-            background(
-                move || {
-                    let read = |img: Option<dl_core::distribution::Image>| {
-                        img.and_then(|i| assets::cached_image(&boot().dirs, &i)).map(Bytes::from)
-                    };
-                    cached
-                        .into_iter()
-                        .map(|(id, banner, icon)| (id, read(banner), read(icon)))
-                        .collect::<ServerImages>()
-                },
-                move |found| apply_images(state, found, false),
-            );
-            background(
-                move || {
-                    let fetch = |img: Option<dl_core::distribution::Image>| {
-                        img.and_then(|i| assets::fetch_image(&boot().dirs, &i).ok()).map(Bytes::from)
-                    };
-                    wanted
-                        .into_iter()
-                        .map(|(id, banner, icon)| (id, fetch(banner), fetch(icon)))
-                        .collect::<ServerImages>()
-                },
-                move |found| {
-                    apply_images(state, found, true);
-                    let mut fetched = state.images_fetched;
-                    if !*fetched.peek() {
-                        fetched.set(true);
-                    }
-                },
-            );
         },
     );
 }

@@ -696,6 +696,13 @@ pub fn fetch(location: &Location) -> Result<Vec<u8>, LoadError> {
 
 /// Downloads or reads a file, refusing anything larger than `limit` bytes.
 pub fn fetch_limited(location: &Location, limit: u64) -> Result<Vec<u8>, LoadError> {
+    // the body gets time for its size (at least 256 KiB/s), so a modpack of a few hundred MB
+    // also arrives on a slow line
+    fetch_within(location, limit, Duration::from_secs(40 + limit / (256 * 1024)))
+}
+
+/// Like [`fetch_limited`], giving up after `within`.
+fn fetch_within(location: &Location, limit: u64, within: Duration) -> Result<Vec<u8>, LoadError> {
     match location {
         Location::File(path) => {
             let meta = std::fs::metadata(path).map_err(|e| LoadError::Read {
@@ -711,14 +718,13 @@ pub fn fetch_limited(location: &Location, limit: u64) -> Result<Vec<u8>, LoadErr
             })
         }
         Location::Remote(url) => {
-            // a silent server fails fast; the body gets time for its size (at least 256 KiB/s),
-            // so a modpack of a few hundred MB also arrives on a slow line
+            // a silent server fails fast
             let agent: ureq::Agent = ureq::Agent::config_builder()
                 .https_only(true)
                 .max_redirects(5)
                 .timeout_connect(Some(Duration::from_secs(15)))
                 .timeout_recv_response(Some(Duration::from_secs(20)))
-                .timeout_global(Some(Duration::from_secs(40 + limit / (256 * 1024))))
+                .timeout_global(Some(within))
                 .user_agent(crate::brand::USER_AGENT)
                 .build()
                 .into();
@@ -761,37 +767,41 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// How long Play waits for the newest list before it goes on with the one on screen
+const PLAY_WAIT: Duration = Duration::from_secs(8);
+
+/// The list as it is right now, for starting the game: no cached copy, and no long wait.
+pub fn load_newest(dirs: &DataDirs, source: &Source) -> Result<Loaded, LoadError> {
+    keep(dirs, source, fetch_within(&source.location, MAX_DOCUMENT_BYTES, PLAY_WAIT)?)
+}
+
+/// Reads a downloaded list and keeps it for the next start without internet.
+fn keep(dirs: &DataDirs, source: &Source, bytes: Vec<u8>) -> Result<Loaded, LoadError> {
+    let distribution = parse(&bytes, &source.location)?;
+    let fetched_at = now_secs();
+    let cache = CacheFile {
+        source: source.location.to_string(),
+        fetched_at,
+        document: String::from_utf8_lossy(&bytes).into_owned(),
+    };
+    if let Ok(text) = serde_json::to_string(&cache) {
+        let _ = dirs.ensure();
+        let cache_path = dirs.distribution_cache_file();
+        let tmp = cache_path.with_extension("json.tmp");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, &cache_path);
+        }
+    }
+    Ok(Loaded { distribution, fetched_at, stale_because: None })
+}
+
 /// Loads the distribution, refreshing the cache, or falls back to the cached copy of the same source.
 pub fn load(dirs: &DataDirs, source: &Source) -> Result<Loaded, LoadError> {
-    let cache_path = dirs.distribution_cache_file();
-    let source_key = source.location.to_string();
-    let fresh = fetch(&source.location).and_then(|bytes| {
-        let distribution = parse(&bytes, &source.location)?;
-        Ok((bytes, distribution))
-    });
-    match fresh {
-        Ok((bytes, distribution)) => {
-            let fetched_at = now_secs();
-            let cache = CacheFile {
-                source: source_key,
-                fetched_at,
-                document: String::from_utf8_lossy(&bytes).into_owned(),
-            };
-            if let Ok(text) = serde_json::to_string(&cache) {
-                let _ = dirs.ensure();
-                let tmp = cache_path.with_extension("json.tmp");
-                if std::fs::write(&tmp, text).is_ok() {
-                    let _ = std::fs::rename(&tmp, &cache_path);
-                }
-            }
-            Ok(Loaded {
-                distribution,
-                fetched_at,
-                stale_because: None,
-            })
-        }
+    match fetch(&source.location).and_then(|bytes| keep(dirs, source, bytes)) {
+        Ok(loaded) => Ok(loaded),
         Err(error) => {
-            let cached = std::fs::read(&cache_path)
+            let source_key = source.location.to_string();
+            let cached = std::fs::read(dirs.distribution_cache_file())
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<CacheFile>(&bytes).ok())
                 .filter(|c| c.source == source_key)
@@ -1016,5 +1026,24 @@ mod tests {
             origin: Origin::Environment,
         };
         assert!(load(&dirs, &other).is_err());
+    }
+
+    #[test]
+    fn play_gets_the_list_as_it_is_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = DataDirs::at(dir.path().join("data"));
+        let file = dir.path().join("distribution.json");
+        std::fs::write(&file, EXAMPLE).unwrap();
+        let source = Source { location: Location::File(file.clone()), origin: Origin::Environment };
+        let first = load(&dirs, &source).unwrap();
+        // published again while the launcher stays open
+        std::fs::write(&file, with_server(|s| s["name"] = "New name".into())).unwrap();
+        let now = load_newest(&dirs, &source).unwrap();
+        assert_ne!(now.distribution, first.distribution);
+        assert_eq!(now.distribution.servers[0].name, "New name");
+        // without the source there is no answer, and the last good copy is still kept
+        std::fs::remove_file(&file).unwrap();
+        assert!(load_newest(&dirs, &source).is_err());
+        assert_eq!(load(&dirs, &source).unwrap().distribution, now.distribution);
     }
 }
