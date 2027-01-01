@@ -685,6 +685,7 @@ pub fn apply(
     let state_path = dot.join("sync-state.json");
     let previous_bytes = std::fs::read(&state_path).ok();
     let first = previous_bytes.is_none();
+    let had_options = game_dir.join("options.txt").exists();
     let previous: SyncState = previous_bytes.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     // older copies of what we placed, and the player's own files that had to make room
     let replaced_dir = stamped_dir(&dot.join("replaced"));
@@ -898,7 +899,7 @@ pub fn apply(
     }
     prune_replaced(&dot, KEEP_REPLACED);
     if let Some(options) = &manifest.options {
-        crate::options_txt::merge(game_dir, options).map_err(|e| io(e, &game_dir.join("options.txt")))?;
+        crate::options_txt::merge(game_dir, options, !had_options).map_err(|e| io(e, &game_dir.join("options.txt")))?;
     }
     if let Some(list) = &manifest.server_list {
         crate::servers_dat::merge(game_dir, &dot, list).map_err(|e| io(e, &game_dir.join("servers.dat")))?;
@@ -1050,6 +1051,28 @@ mod tests {
         assert_eq!(with(r#"{"type":"neoforge"}"#).unwrap().loader, Some(("neoforge".to_owned(), None)));
         assert!(with(r#"{"type":"quilt","version":"0.29"}"#).is_err());
         assert!(parse_client_manifest(&manifest_json(""), &base).unwrap().loader.is_none());
+    }
+
+    /// First values win over the options.txt that came in the same sync, then the player's stay
+    #[test]
+    fn first_options_are_set_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let site = tmp.path().join("site");
+        let pack = b"version:3955\nkey_key.map:key.keyboard.m\n";
+        std::fs::create_dir_all(site.join("objects")).unwrap();
+        std::fs::write(site.join("objects").join(hex::encode(Sha256::digest(pack))), pack).unwrap();
+        let (dirs, game) = (DataDirs::at(tmp.path().join("data")), tmp.path().join("game"));
+        let sync = |key: &str| {
+            let text = String::from_utf8(manifest_json(&entry("options.txt", pack, r#","sync":"initial""#))).unwrap();
+            let options = format!(r#""options":{{"initial":{{"key_key.map":"{key}"}}}},"files""#);
+            let m = parse_client_manifest(text.replacen("\"files\"", &options, 1).as_bytes(), &Location::File(site.join("client.json"))).unwrap();
+            apply(&dirs, &game, &m, &HashSet::new(), &|_, _| {}, &AtomicBool::new(false)).unwrap();
+            std::fs::read_to_string(game.join("options.txt")).unwrap()
+        };
+        assert_eq!(sync("key.keyboard.j"), "version:3955\nkey_key.map:key.keyboard.j\n");
+        std::fs::write(game.join("options.txt"), "version:3955\nkey_key.map:key.keyboard.k\n").unwrap();
+        assert_eq!(sync("key.keyboard.j"), "version:3955\nkey_key.map:key.keyboard.k\n");
+        assert_eq!(sync("key.keyboard.h"), "version:3955\nkey_key.map:key.keyboard.k\n");
     }
 
     /// A local "server": manifest and objects in a folder; sync into a game folder
