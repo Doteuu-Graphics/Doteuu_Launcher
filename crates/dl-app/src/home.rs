@@ -726,7 +726,8 @@ fn progress_panel(
                     .font_size(12.5)
                     .color(p.text)
                     .width(Size::flex(1.))
-                    .max_lines(1),
+                    .max_lines(1)
+                    .text_overflow(TextOverflow::Ellipsis),
             )
             .child(label().text(format!("{} · 자세히", ago(saved.at))).font_size(12.).color(p.key_text).max_lines(1))
             .into_element()
