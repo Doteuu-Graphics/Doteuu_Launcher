@@ -282,7 +282,7 @@ impl Component for UpdateModal {
                     ScrollView::new()
                         .width(Size::fill())
                         .max_height(Size::px(170.))
-                        .child(label().text(r.notes.trim().to_owned()).font_size(12.5).color(p.muted).width(Size::fill()))
+                        .child(crate::notice_view::release_notes(p, &app_update::notes(r)))
                         .into_element()
                 }))
                 .into_element()

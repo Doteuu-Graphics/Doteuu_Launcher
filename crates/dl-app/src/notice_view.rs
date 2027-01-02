@@ -48,11 +48,21 @@ pub fn doc_body(p: Palette, open: &OpenNotice, images: &HashMap<String, bytes::B
                     doc.blocks
                         .iter()
                         .skip(usize::from(skip))
-                        .map(|block| render_block(p, block, images)),
+                        .map(|block| render_block(p, block, images, 1.)),
                 )
                 .into_element()
         }
     }
+}
+
+/// Release notes in the update window: the same blocks as a notice, in smaller type.
+pub fn release_notes(p: Palette, notes: &Doc) -> Element {
+    let images = HashMap::new();
+    rect()
+        .width(Size::fill())
+        .spacing(8.)
+        .children(notes.blocks.iter().map(|block| render_block(p, block, &images, 0.86)))
+        .into_element()
 }
 
 fn styled_spans(p: Palette, spans: &[DocSpan], size: f32, base_color: Color, italic_all: bool) -> Paragraph {
@@ -118,7 +128,8 @@ fn rich_text(p: Palette, spans: &[DocSpan], size: f32, color: Color, italic: boo
     }
 }
 
-fn render_block(p: Palette, block: &Block, images: &HashMap<String, bytes::Bytes>) -> Element {
+/// `scale` multiplies the text sizes (1 in a notice).
+fn render_block(p: Palette, block: &Block, images: &HashMap<String, bytes::Bytes>, scale: f32) -> Element {
     match block {
         Block::Heading { level, spans } => {
             let size = match level {
@@ -136,16 +147,16 @@ fn render_block(p: Palette, block: &Block, images: &HashMap<String, bytes::Bytes
                 .collect();
             rect()
                 .margin(Gaps::new(6., 0., 0., 0.))
-                .child(rich_text(p, &bold, size, p.text, false))
+                .child(rich_text(p, &bold, size * scale, p.text, false))
                 .into_element()
         }
-        Block::Paragraph(spans) => rich_text(p, spans, 15., p.text, false),
+        Block::Paragraph(spans) => rich_text(p, spans, 15. * scale, p.text, false),
         Block::Quote(spans) => rect()
             .width(Size::fill())
             .corner_radius(10.)
             .background(p.key_soft.with_a(160))
             .padding(Gaps::new(10., 14., 10., 14.))
-            .child(rich_text(p, spans, 14.5, p.muted, true))
+            .child(rich_text(p, spans, 14.5 * scale, p.muted, true))
             .into_element(),
         Block::List { ordered, items } => rect()
             .width(Size::fill())
@@ -159,13 +170,14 @@ fn render_block(p: Palette, block: &Block, images: &HashMap<String, bytes::Bytes
                     .child(
                         label()
                             .text(if *ordered { format!("{}.", i + 1) } else { "•".into() })
+                            .font_size(14. * scale)
                             .color(p.muted)
                             .width(Size::px(22.)),
                     )
                     .child(
                         rect()
                             .width(Size::flex(1.))
-                            .child(rich_text(p, item, 15., p.text, false)),
+                            .child(rich_text(p, item, 15. * scale, p.text, false)),
                     )
             }))
             .into_element(),
@@ -178,7 +190,7 @@ fn render_block(p: Palette, block: &Block, images: &HashMap<String, bytes::Bytes
                 label()
                     .text(text.clone())
                     .font_family("Consolas")
-                    .font_size(13.)
+                    .font_size(13. * scale)
                     .color(p.text),
             )
             .into_element(),

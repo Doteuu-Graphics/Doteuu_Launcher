@@ -14,7 +14,11 @@ use std::{io::Read, time::Duration};
 pub use dot_update::{Package, Release};
 use dot_update::{Source, Version};
 
-use crate::accounts::SecretStore;
+use crate::{
+    accounts::SecretStore,
+    distribution::Location,
+    notices::{Block, Doc, parse_markdown},
+};
 
 const TOKEN_KEY: &str = "update-github-token";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -48,6 +52,20 @@ pub fn repo() -> Option<String> {
 
 pub fn releases_page() -> Option<String> {
     build_repo().map(|r| format!("https://github.com/{r}/releases"))
+}
+
+/// The release notes to show under the version: read like a notice, without a first heading
+/// that only repeats the version.
+pub fn notes(release: &Release) -> Doc {
+    let base = url::Url::parse(&release.page_url).map_or_else(|_| Location::File(Default::default()), Location::Remote);
+    let mut doc = parse_markdown(&release.notes, &base);
+    if let Some(Block::Heading { spans, .. }) = doc.blocks.first() {
+        let title: String = spans.iter().map(|s| s.text.as_str()).collect();
+        if title.trim().trim_start_matches('v') == release.version {
+            doc.blocks.remove(0);
+        }
+    }
+    doc
 }
 
 pub fn has_build_token() -> bool {
@@ -164,4 +182,37 @@ pub fn download_and_install(
     std::fs::rename(&part, &file).map_err(|e| e.to_string())?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     dot_update::start_install(package, &file, &exe, &dir.join("update.log")).map_err(|e| format!("설치 도우미를 띄우지 못했어요: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release(notes: &str) -> Release {
+        Release {
+            tag: "v1.4.2".into(),
+            version: "1.4.2".into(),
+            name: "Dot Launcher v1.4.2".into(),
+            notes: notes.into(),
+            published_at: "2027-01-02T00:00:00Z".into(),
+            prerelease: false,
+            page_url: "https://github.com/example/launcher/releases/tag/v1.4.2".into(),
+            assets: vec![],
+        }
+    }
+
+    #[test]
+    fn release_notes_are_read_as_markdown_without_the_version_heading() {
+        let doc = notes(&release("## 1.4.2\r\n\r\n- **첫째**: `설정`을 고쳤습니다.\r\n- 둘째\r\n\r\n### 알아 둘 것\r\n\r\n끝"));
+        let Block::List { ordered: false, items } = &doc.blocks[0] else {
+            panic!("{:?}", doc.blocks)
+        };
+        assert_eq!(items.len(), 2);
+        assert!(items[0][0].bold && items[0][0].text == "첫째");
+        assert!(matches!(&doc.blocks[1], Block::Heading { level: 3, .. }));
+        let text = doc.plain_text();
+        assert!(!text.contains('#') && !text.contains('*') && !text.contains('`'), "{text}");
+        // another first heading says something new and stays
+        assert!(matches!(&notes(&release("## 새 기능\n\n글")).blocks[0], Block::Heading { .. }));
+    }
 }
