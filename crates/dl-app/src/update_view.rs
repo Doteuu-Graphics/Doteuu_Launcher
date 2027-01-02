@@ -123,7 +123,7 @@ pub fn play(state: AppState, game: Game) {
         return;
     }
     // with a game open the launcher could not be replaced anyway
-    if !automatic(state) || *playing.peek() == PlayState::Started {
+    if !automatic(state) || playing.peek().in_game() {
         return start_game(state, game);
     }
     if state.update.peek().fresh(now_secs()) {
@@ -216,7 +216,7 @@ fn open_window(state: AppState) {
 fn install(state: AppState) {
     let mut update = state.update;
     let Some(release) = update.peek().latest.clone() else { return };
-    if matches!(*state.play.peek(), PlayState::Started) {
+    if state.play.peek().in_game() {
         update.write().error = Some("게임을 끈 뒤에 업데이트해 주세요.".into());
         return;
     }

@@ -4,6 +4,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
+use std::time::Duration;
 
 use dl_core::{
     accounts::{self, AccountError},
@@ -11,6 +12,7 @@ use dl_core::{
     auth::{self, AuthError},
     distribution::{self, Distribution, Server},
     game::{self, GameDirs, GameError, LaunchInput},
+    game_window::{self, Opening},
     sync::{self, SyncError},
 };
 use freya::prelude::*;
@@ -23,6 +25,9 @@ use crate::{
 
 /// Counts the games started, so an older one that closes does not end the state of the newest
 static GAMES: AtomicU64 = AtomicU64::new(0);
+
+/// A game without a window for this long is not waited for any more: Play works again
+const OPENING_MAX: Duration = Duration::from_secs(5 * 60);
 
 /// Largest client manifest the launcher reads
 const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
@@ -40,7 +45,9 @@ pub enum PlayState {
     /// Server's mods and settings (files done, total)
     Syncing { done: usize, total: usize },
     SigningIn,
-    /// The game process started
+    /// The game process started, and its window is not there yet
+    Opening,
+    /// The game is on screen
     Started,
     /// Not an error: Mojang has not approved the app yet, files are ready
     Waiting(String),
@@ -49,7 +56,12 @@ pub enum PlayState {
 
 impl PlayState {
     pub fn busy(&self) -> bool {
-        matches!(self, Self::CheckingLauncher | Self::Checking | Self::Downloading { .. } | Self::Installing(_) | Self::Syncing { .. } | Self::SigningIn)
+        matches!(self, Self::CheckingLauncher | Self::Checking | Self::Downloading { .. } | Self::Installing(_) | Self::Syncing { .. } | Self::SigningIn | Self::Opening)
+    }
+
+    /// A game started here is running
+    pub fn in_game(&self) -> bool {
+        matches!(self, Self::Opening | Self::Started)
     }
 }
 
@@ -136,9 +148,9 @@ pub fn start(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
 /// Starts preparing and launching. Progress and the result land in `state.play`.
 fn launch(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
     let mut play = state.play;
-    let (chosen_memory, noted, hide) = {
+    let (chosen_memory, noted) = {
         let s = state.settings.read();
-        (s.chosen_memory(), s.memory_noted.clone(), s.hide_while_playing)
+        (s.chosen_memory(), s.memory_noted.clone())
     };
     let told = state.memory_told.read().clone();
     // Files can be prepared before signing in; the account is checked right before launching
@@ -156,10 +168,6 @@ fn launch(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
         }
     });
     let flag = cancel.clone();
-    let server_id = server.id.clone();
-    // what the sync changed, handed back next to the result
-    let changes: Arc<std::sync::Mutex<Option<sync::Changes>>> = Arc::default();
-    let changes_out = changes.clone();
     background(
         move || -> Result<std::process::Child, PlayError> {
             let stopped = || if flag.load(Ordering::Relaxed) { Err(PlayError::Sync(SyncError::Cancelled)) } else { Ok(()) };
@@ -195,10 +203,7 @@ fn launch(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
                     let _ = tx.unbounded_send(PlayState::Syncing { done, total });
                 }
             };
-            let report = sync::apply(dirs, &game_dir, &manifest, &groups, &sync_progress, &flag).map_err(PlayError::Sync)?;
-            if let Ok(mut out) = changes_out.lock() {
-                *out = Some(report.changes);
-            }
+            sync::apply(dirs, &game_dir, &manifest, &groups, &sync_progress, &flag).map_err(PlayError::Sync)?;
             stopped()?;
             let account = account.ok_or(PlayError::NoAccount)?;
             let _ = tx.unbounded_send(PlayState::SigningIn);
@@ -228,31 +233,10 @@ fn launch(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
         },
         move |result| {
             cancel.store(false, Ordering::Relaxed);
-            let changed = changes.lock().ok().and_then(|mut c| c.take()).filter(|c| !c.is_empty() && !c.first);
-            if let Some(changes) = changed {
-                let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                let mut all = state.changes;
-                all.write().insert(server_id, sync::SavedChanges { at, changes });
-            }
-            if result.is_ok() && hide {
-                // "게임 중 런처 숨기기": get out of the way while the game runs
-                let platform = Platform::get();
-                platform.with_window(Platform::window_id(), |w| w.set_minimized(true));
-            }
             play.set(match result {
-                Ok(mut game) => {
-                    let this = GAMES.fetch_add(1, Ordering::Relaxed) + 1;
-                    // "게임을 실행했어요" ends with the game: the status, slides and updates go on
-                    background(
-                        move || game.wait(),
-                        move |_| {
-                            let mut play = state.play;
-                            if GAMES.load(Ordering::Relaxed) == this && *play.peek() == PlayState::Started {
-                                play.set(PlayState::Idle);
-                            }
-                        },
-                    );
-                    PlayState::Started
+                Ok(game) => {
+                    follow(state, game);
+                    PlayState::Opening
                 }
                 Err(PlayError::Memory(warning)) => {
                     warning.open(state);
@@ -260,6 +244,64 @@ fn launch(state: AppState, server: Server, cancel: Arc<AtomicBool>) {
                 }
                 Err(e) => text(&e),
             })
+        },
+    );
+}
+
+/// From the started process to its end: the launcher stays on screen until the game has a window,
+/// steps aside while it runs ("게임 중 런처 숨기기") and comes back after it.
+fn follow(state: AppState, mut game: std::process::Child) {
+    let mut play = state.play;
+    let this = GAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    background(
+        move || {
+            let opening = game_window::wait(&mut game, OPENING_MAX);
+            (game, opening)
+        },
+        move |(mut game, opening)| {
+            if opening == Opening::Ended {
+                return play.set(PlayState::Failed(
+                    "게임이 창을 띄우기 전에 꺼졌습니다. 다시 시도해 주세요. 계속되면 서버 관리자에게 알려 주세요.".into(),
+                ));
+            }
+            // only what the launcher hid itself is shown again
+            let hidden = Arc::new(AtomicBool::new(false));
+            if let Opening::Shown(window) = opening
+                && state.settings.peek().hide_while_playing
+            {
+                let hidden = hidden.clone();
+                Platform::get().with_window(Platform::window_id(), move |w| {
+                    if w.is_minimized() != Some(true) {
+                        window.to_front();
+                        w.set_minimized(true);
+                        hidden.store(true, Ordering::Relaxed);
+                    }
+                });
+            }
+            play.set(PlayState::Started);
+            // ends with the game: the status, slides and updates go on
+            background(
+                move || game_window::wait_for_end(&mut game),
+                move |looking| {
+                    if GAMES.load(Ordering::Relaxed) != this {
+                        return;
+                    }
+                    if *play.peek() == PlayState::Started {
+                        play.set(PlayState::Idle);
+                    }
+                    if hidden.load(Ordering::Relaxed) {
+                        Platform::get().with_window(Platform::window_id(), move |w| {
+                            if w.is_minimized() == Some(true) {
+                                w.set_minimized(false);
+                                // a player who is busy with another program is not interrupted
+                                if looking {
+                                    game_window::raise_launcher();
+                                }
+                            }
+                        });
+                    }
+                },
+            );
         },
     );
 }

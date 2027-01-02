@@ -14,6 +14,7 @@ pub mod distribution;
 pub mod fabric;
 pub mod forge;
 pub mod game;
+pub mod game_window;
 pub mod maintenance;
 pub mod memory;
 pub mod notices;

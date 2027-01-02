@@ -621,7 +621,7 @@ fn bedrock_area(p: Palette, state: AppState, server: Server, live: Option<Live>)
                 })
                 .child(PickServerButton { p, state }),
         )
-        .child(progress_panel(p, state, &server.id, &current, cancel))
+        .child(progress_panel(p, state, &current, cancel))
         .into_element()
 }
 
@@ -636,7 +636,6 @@ fn play_area(p: Palette, state: AppState, server: Server) -> Element {
         move |_| crate::update_view::play(state, crate::update_view::Game::Java(Box::new(server.clone())))
     };
     let groups = state.options.read().get(&server.id).cloned().unwrap_or_default();
-    let server_id = server.id.clone();
     let toggles = groups.into_iter().map(move |(g, on)| {
         let server_id = server.id.clone();
         let mut options = state.options;
@@ -702,7 +701,7 @@ fn play_area(p: Palette, state: AppState, server: Server) -> Element {
                 }))
                 .children(toggles),
         )
-        .child(progress_panel(p, state, &server_id, &current, cancel))
+        .child(progress_panel(p, state, &current, cancel))
         .into_element()
 }
 
@@ -710,43 +709,14 @@ fn play_area(p: Palette, state: AppState, server: Server) -> Element {
 fn progress_panel(
     p: Palette,
     state: AppState,
-    server_id: &str,
     current: &PlayState,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Element {
-    let saved = state.changes.read().get(server_id).cloned();
-    let mut changes_open = state.changes_open;
-    let changes_line = |saved: &dl_core::sync::SavedChanges, prefix: &str| {
-        rect()
-            .width(Size::fill())
-            .horizontal()
-            .content(Content::Flex)
-            .cross_align(Alignment::Center)
-            .spacing(8.)
-            .on_press(move |_| changes_open.set(true))
-            .child(
-                label()
-                    .text(format!("{prefix}{}", summarize(&saved.changes)))
-                    .font_size(12.5)
-                    .color(p.text)
-                    .width(Size::flex(1.))
-                    .max_lines(1)
-                    .text_overflow(TextOverflow::Ellipsis),
-            )
-            .child(label().text(format!("{} · 자세히", ago(saved.at))).font_size(12.).color(p.key_text).max_lines(1))
-            .into_element()
-    };
     // (text, detail on the right, text colour, bar: None = no bar, Some(None) = working, Some(Some(f)) = done f)
     let (text, detail, color, bar): (String, Option<String>, Color, Option<Option<f32>>) = match current {
         PlayState::Idle => {
-            // the reserved room stays empty, or quietly offers the last update of this server
-            return rect()
-                .width(Size::px(PROGRESS_WIDTH))
-                .height(Size::px(PROGRESS_HEIGHT))
-                .padding(Gaps::new(0., 10., 0., 16.))
-                .main_align(Alignment::Center)
-                .children(saved.as_ref().map(|s| changes_line(s, "최근 업데이트 · ")))
-                .into_element();
+            // the reserved room stays empty
+            return rect().width(Size::px(PROGRESS_WIDTH)).height(Size::px(PROGRESS_HEIGHT)).into_element();
         }
         PlayState::CheckingLauncher => ("런처 업데이트를 확인하는 중".into(), None, p.text, Some(None)),
         PlayState::Checking => ("서버 구성과 게임 파일을 확인하는 중".into(), None, p.text, Some(None)),
@@ -769,20 +739,23 @@ fn progress_panel(
         ),
         PlayState::Installing(name) => (format!("{name} 설치하는 중 (처음 한 번만, 1분쯤 걸려요)"), None, p.text, Some(None)),
         PlayState::SigningIn => ("로그인을 확인하는 중".into(), None, p.text, Some(None)),
-        PlayState::Started => ("게임을 실행했어요. 곧 서버로 접속해요.".into(), None, p.key_text, Some(Some(1.))),
+        PlayState::Opening => ("게임을 켜는 중".into(), Some("모드가 많으면 1분쯤 걸립니다".into()), p.text, Some(None)),
+        PlayState::Started => ("게임을 실행했습니다. 곧 서버로 접속합니다.".into(), None, p.key_text, Some(Some(1.))),
         PlayState::Waiting(t) => (t.clone(), None, p.key_text, None),
         PlayState::Failed(t) => (t.clone(), None, p.danger, None),
     };
     let busy = current.busy();
     let mut play = state.play;
-    let action = if busy {
-        GlassButton {
+    let action = if *current == PlayState::Opening {
+        None // the game is on its way, there is nothing left to cancel
+    } else if busy {
+        Some(GlassButton {
             p,
             text: "취소",
             on_press: EventHandler::new(move |_| cancel.store(true, std::sync::atomic::Ordering::Relaxed)),
-        }
+        })
     } else {
-        GlassButton { p, text: "닫기", on_press: EventHandler::new(move |_| play.set(PlayState::Idle)) }
+        Some(GlassButton { p, text: "닫기", on_press: EventHandler::new(move |_| play.set(PlayState::Idle)) })
     };
     rect()
         .width(Size::px(PROGRESS_WIDTH))
@@ -815,40 +788,14 @@ fn progress_panel(
                         )
                         .children(detail.map(|d| label().text(d).font_size(12.5).color(p.muted).max_lines(1))),
                 )
-                .children(match (current, &saved) {
-                    // right after a sync that changed something: what changed, instead of a full bar
-                    (PlayState::Started | PlayState::Waiting(_), Some(s)) if just_now(s.at) => Some(changes_line(s, "바뀐 것 · ")),
-                    _ => bar.map(|fraction| ProgressBar { p, fraction }.into_element()),
-                }),
+                .children(bar.map(|fraction| ProgressBar { p, fraction }.into_element())),
         )
-        .child(action)
+        .children(action.map(|a| a.into_element()))
         .into_element()
-}
-
-/// "Sodium 0.6.1 → 0.6.2 외 2개"
-fn summarize(c: &dl_core::sync::Changes) -> String {
-    let total = c.updated.len() + c.added.len() + c.removed.len();
-    let first = if let Some(u) = c.updated.first() {
-        match (&u.from, &u.to) {
-            (Some(a), Some(b)) => format!("{} {a} → {b}", u.name),
-            _ => format!("{} 업데이트", u.name),
-        }
-    } else if let Some(a) = c.added.first() {
-        format!("{} 추가", a.name)
-    } else if let Some(r) = c.removed.first() {
-        format!("{} 제거", r.name)
-    } else {
-        return format!("내 파일 {}개를 보관 폴더로 옮겼어요", c.kept_aside.len());
-    };
-    if total > 1 { format!("{first} 외 {}개", total - 1) } else { first }
 }
 
 pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
-fn just_now(at: u64) -> bool {
-    now_secs().saturating_sub(at) < 10 * 60
 }
 
 pub(crate) fn ago(at: u64) -> String {
@@ -858,118 +805,6 @@ pub(crate) fn ago(at: u64) -> String {
         60..3600 => format!("{}분 전", s / 60),
         3600..86_400 => format!("{}시간 전", s / 3600),
         _ => format!("{}일 전", s / 86_400),
-    }
-}
-
-/// What the last sync of the chosen server changed, in full
-#[derive(PartialEq)]
-pub struct ChangesModal {
-    pub p: Palette,
-    pub state: AppState,
-}
-
-impl Component for ChangesModal {
-    fn render(&self) -> impl IntoElement {
-        let p = self.p;
-        let state = self.state;
-        let (opacity, offset) = use_enter(state.settings.read().reduce_motion);
-        let mut open = state.changes_open;
-        let server = state.chosen();
-        let saved = server.as_ref().and_then(|s| state.changes.read().get(&s.id).cloned());
-        let section = |title: &'static str, rows: Vec<(String, String)>| {
-            (!rows.is_empty()).then(|| {
-                rect()
-                    .width(Size::fill())
-                    .spacing(6.)
-                    .child(label().text(format!("{title} {}", rows.len())).font_size(13.).font_weight(FontWeight::SEMI_BOLD).color(p.muted))
-                    .children(rows.into_iter().map(|(name, detail)| {
-                        rect()
-                            .width(Size::fill())
-                            .horizontal()
-                            .content(Content::Flex)
-                            .spacing(10.)
-                            .padding(Gaps::new_symmetric(8., 12.))
-                            .corner_radius(10.)
-                            .background(p.surface_2)
-                            .child(label().text(name).color(p.text).width(Size::flex(1.)).max_lines(1))
-                            .child(label().text(detail).font_size(12.5).color(p.muted).max_lines(1))
-                            .into_element()
-                    }))
-                    .into_element()
-            })
-        };
-        let version = |v: &Option<String>| v.clone().unwrap_or_else(|| "?".into());
-        let body: Vec<Element> = match &saved {
-            None => vec![label().text("아직 바뀐 내용이 없어요.").color(p.muted).into_element()],
-            Some(s) => {
-                let c = &s.changes;
-                [
-                    section("업데이트", c.updated.iter().map(|u| (u.name.clone(), format!("{} → {}", version(&u.from), version(&u.to)))).collect()),
-                    section("추가", c.added.iter().map(|a| (a.name.clone(), a.to.clone().unwrap_or_default())).collect()),
-                    section("제거", c.removed.iter().map(|r| (r.name.clone(), r.from.clone().unwrap_or_default())).collect()),
-                    section("보관 폴더로 옮긴 내 파일", c.kept_aside.iter().map(|k| (k.clone(), String::new())).collect()),
-                ]
-                .into_iter()
-                .flatten()
-                .collect()
-            }
-        };
-        let kept = saved.as_ref().is_some_and(|s| !s.changes.kept_aside.is_empty());
-        let server_id = server.as_ref().map(|s| s.id.clone()).unwrap_or_default();
-        rect()
-            .position(Position::new_absolute().top(0.).left(0.))
-            .width(Size::fill())
-            .height(Size::fill())
-            .layer(crate::app::LAYER_POPUP)
-            .background(p.bg.with_a(170))
-            .main_align(Alignment::Center)
-            .cross_align(Alignment::Center)
-            .on_press(move |_| open.set(false))
-            .child(
-                rect()
-                    .width(Size::px(560.))
-                    .max_height(Size::percent(80.))
-                    .corner_radius(22.)
-                    .background(p.surface)
-                    .padding(Gaps::new_all(20.))
-                    .spacing(14.)
-                    .opacity(opacity)
-                    .offset_y(offset)
-                    .on_press(|e: Event<PressEventData>| e.stop_propagation())
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .horizontal()
-                            .content(Content::Flex)
-                            .cross_align(Alignment::Center)
-                            .spacing(8.)
-                            .child(
-                                rect()
-                                    .width(Size::flex(1.))
-                                    .spacing(2.)
-                                    .child(label().text("바뀐 내용").font_size(20.).font_weight(FontWeight::BOLD).color(p.text))
-                                    .children(saved.as_ref().map(|s| {
-                                        label()
-                                            .text(format!("{} · 서버 관리자가 바꾼 모드와 설정", ago(s.at)))
-                                            .font_size(12.5)
-                                            .color(p.muted)
-                                    })),
-                            )
-                            .children(kept.then(|| {
-                                GlassButton {
-                                    p,
-                                    text: "보관 폴더 열기",
-                                    on_press: EventHandler::new(move |_| {
-                                        let game = dl_core::game::GameDirs::new(&crate::boot().dirs).instance(&server_id);
-                                        crate::app::open_folder(&dl_core::sync::kept_dir(&game));
-                                    }),
-                                }
-                                .into_element()
-                            }))
-                            .child(GlassButton { p, text: "닫기", on_press: EventHandler::new(move |_| open.set(false)) }),
-                    )
-                    .child(ScrollView::new().width(Size::fill()).max_height(Size::px(440.)).child(rect().width(Size::fill()).spacing(14.).children(body))),
-            )
     }
 }
 

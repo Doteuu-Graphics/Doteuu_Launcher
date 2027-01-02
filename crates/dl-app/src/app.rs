@@ -155,10 +155,6 @@ pub struct AppState {
     /// The "not enough game memory" window, and what it told about in this run (server, amounts)
     pub memory_warning: State<Option<crate::memory_view::MemoryWarning>>,
     pub memory_told: State<Vec<(String, String)>>,
-    /// What the last sync of each server changed (from `.dot/last-changes.json` or this run)
-    pub changes: State<HashMap<String, dl_core::sync::SavedChanges>>,
-    /// The "바뀐 내용" window is open
-    pub changes_open: State<bool>,
     /// The start screen covers the launcher until the server list and the chosen server's
     /// icon and banner are there, or `SPLASH_MAX_SECS` have passed
     pub splash: State<bool>,
@@ -202,27 +198,6 @@ impl AppState {
         self.load_notices(server);
         self.load_options(server);
         self.load_slides(server);
-        self.load_changes(server);
-    }
-
-    /// Reads what the last sync of this server changed (shown under the play button)
-    pub fn load_changes(self, server: &Server) {
-        let id = server.id.clone();
-        background(
-            {
-                let id = id.clone();
-                move || dl_core::sync::last_changes(&dl_core::game::GameDirs::new(&boot().dirs).instance(&id))
-            },
-            move |saved| {
-                let mut all = self.changes;
-                if let Some(saved) = saved
-                    && !saved.changes.first
-                    && !all.peek().contains_key(&id)
-                {
-                    all.write().insert(id, saved);
-                }
-            },
-        );
     }
 
     /// Every slide of a server: the copies kept from last time at once, then the fresh ones
@@ -645,7 +620,6 @@ pub fn show_servers(mut state: AppState, loaded: Loaded) {
         state.load_notices(&server);
         state.load_options(&server);
         state.load_slides(&server);
-        state.load_changes(&server);
     }
     // Banners and icons are decoration: failures only mean the gradient or letter stays.
     // The copies kept from last time show at once; the web ones replace them when they differ.
@@ -697,18 +671,6 @@ pub fn update_settings(
     settings.set(next);
 }
 
-/// Opens a folder in the system file manager (only ever on a click).
-pub fn open_folder(path: &std::path::Path) {
-    let _ = std::fs::create_dir_all(path);
-    #[cfg(target_os = "windows")]
-    let program = "explorer";
-    #[cfg(target_os = "macos")]
-    let program = "open";
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let program = "xdg-open";
-    let _ = std::process::Command::new(program).arg(path).spawn();
-}
-
 /// Opens a file with the system's default app (only ever on a click).
 pub fn open_file(path: &std::path::Path) {
     #[cfg(target_os = "windows")]
@@ -756,8 +718,6 @@ pub fn app() -> impl IntoElement {
         wanted_memory: use_state(HashMap::new),
         memory_warning: use_state(|| None),
         memory_told: use_state(Vec::new),
-        changes: use_state(HashMap::new),
-        changes_open: use_state(|| false),
         splash: use_state(|| true),
         images_fetched: use_state(|| false),
         update: use_state(Default::default),
@@ -880,7 +840,6 @@ pub fn app() -> impl IntoElement {
             state,
         })
         .children((*state.picker_open.read()).then(|| home::ServerPicker { p, state }.into_element()))
-        .children((*state.changes_open.read()).then(|| home::ChangesModal { p, state }.into_element()))
         .children(state.memory_warning.read().clone().map(|warning| crate::memory_view::MemoryModal { p, state, warning }.into_element()))
         .children(state.update.read().open.then(|| crate::update_view::UpdateModal { p, state }.into_element()))
         .child(crate::splash::Splash {

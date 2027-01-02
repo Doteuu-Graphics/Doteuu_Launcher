@@ -412,7 +412,7 @@ impl Component for SettingsPage {
                 .child(setting_row(
                     p,
                     "게임 중 런처 숨기기",
-                    "",
+                    "게임 창이 뜨면 최소화하고, 게임이 끝나면 다시 보여 줍니다",
                     toggle(current.hide_while_playing, |s, v| s.hide_while_playing = v),
                 ))
                 .child(section_title(p, "정보"))

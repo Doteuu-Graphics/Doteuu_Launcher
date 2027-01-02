@@ -13,7 +13,7 @@ repository = "https://github.com/Doteuu-Graphics/Doteuu_Launcher"
 [workspace.dependencies]
 # Local date and time for maintenance times, and how much memory the PC has (both already in
 # the tree through Freya)
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_System_Time"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_WindowsAndMessaging"] }
 libc = "0.2.191"
 dl-core = { path = "crates/dl-core" }
 # Self-update from GitHub releases (Doteuu_Core). Inside the Doteuu workspace .cargo/config.toml
