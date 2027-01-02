@@ -27,10 +27,10 @@ pub fn page(
     body: impl IntoElement,
 ) -> impl IntoElement {
     let (opacity, offset) = enter;
-    ScrollView::new().width(Size::fill()).height(Size::fill()).child(
+    let view = ScrollView::new().width(Size::fill()).height(Size::fill()).child(
         rect()
             .width(Size::fill())
-            .padding(Gaps::new(crate::app::TOP_BAR + 8., 44., 32., 44.))
+            .padding(Gaps::new(8., 44., 32., 44.))
             .spacing(20.)
             .opacity(opacity)
             .offset_y(offset)
@@ -47,7 +47,13 @@ pub fn page(
                     .children(description.map(|d| label().text(d).color(p.muted))),
             )
             .child(body),
-    )
+    );
+    // the page ends below the top bar, so what scrolls up does not run through the logo
+    rect()
+        .width(Size::fill())
+        .height(Size::fill())
+        .padding(Gaps::new(crate::app::TOP_BAR, 0., 0., 0.))
+        .child(view)
 }
 
 pub fn card(p: Palette) -> Rect {

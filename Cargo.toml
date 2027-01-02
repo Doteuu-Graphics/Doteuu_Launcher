@@ -26,6 +26,8 @@ dot-loader = { git = "https://github.com/Doteuu-Graphics/Doteuu_Core", tag = "v0
 dot-manifest = { git = "https://github.com/Doteuu-Graphics/Doteuu_Core", tag = "v0.2.0" }
 # UI stack decision D-L1: Freya, pinned to an exact version (0.x API changes between minors).
 freya = { version = "=0.5.4", features = ["borderless", "titlebar", "markdown", "engine"] }
+# Headless UI tests (same exact version as freya)
+freya-testing = "=0.5.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 directories = "6"

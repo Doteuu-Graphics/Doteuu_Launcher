@@ -24,3 +24,6 @@ webbrowser.workspace = true
 futures-util.workspace = true
 image.workspace = true
 rfd.workspace = true
+
+[dev-dependencies]
+freya-testing.workspace = true

@@ -39,6 +39,12 @@ impl Page {
 /// Height of the top bar; pages leave this much room at the top.
 pub const TOP_BAR: f32 = 64.;
 
+/// Stacking of what covers a page. Freya adds one layer per nesting level, so what must stay
+/// on top needs more room above the page than its contents are deep.
+pub const LAYER_POPUP: i16 = 120;
+pub const LAYER_DIALOG: i16 = 180;
+pub const LAYER_SPLASH: i16 = 300;
+
 /// Runs blocking work (network, disk) on a thread and hands the result back to the UI.
 /// The hand-back belongs to the window, not to the component that asked: a button that
 /// disappears while the work runs (the reload button under the loading screen, a picker row
@@ -855,24 +861,17 @@ pub fn app() -> impl IntoElement {
         // the chosen server's banner shows through on every page
         .child(home::backdrop(p, banner, reduce_motion, state.motion_allowed()))
         .child(home::scrim(p, page == Page::Home))
-        .child(
-            rect()
-                .position(Position::new_absolute().top(0.).left(0.))
-                .width(Size::fill())
-                .height(Size::fill())
-                .layer(3)
-                .child(match page {
-                    Page::Home => home::Home {
-                        p,
-                        reduce_motion,
-                        state,
-                    }
-                    .into_element(),
-                    Page::Settings => pages::SettingsPage { p, state }.into_element(),
-                    Page::Skin => crate::skin_page::SkinPage { p, reduce_motion, state }.into_element(),
-                    Page::Account => pages::Account { p, reduce_motion, state }.into_element(),
-                }),
-        )
+        .child(page_area(match page {
+            Page::Home => home::Home {
+                p,
+                reduce_motion,
+                state,
+            }
+            .into_element(),
+            Page::Settings => pages::SettingsPage { p, state }.into_element(),
+            Page::Skin => crate::skin_page::SkinPage { p, reduce_motion, state }.into_element(),
+            Page::Account => pages::Account { p, reduce_motion, state }.into_element(),
+        }))
         .child(TopBar {
             p,
             page: state.page,
@@ -889,6 +888,16 @@ pub fn app() -> impl IntoElement {
             visible: *state.splash.read(),
             reduce_motion,
         })
+}
+
+/// Where a page goes: over the backdrop and its scrim, below the top bar
+fn page_area(content: Element) -> impl IntoElement {
+    rect()
+        .position(Position::new_absolute().top(0.).left(0.))
+        .width(Size::fill())
+        .height(Size::fill())
+        .layer(3)
+        .child(content)
 }
 
 #[derive(PartialEq)]
@@ -1058,5 +1067,44 @@ impl Component for AccountChip {
                     .font_size(13.)
                     .color(p.text),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use freya_testing::{TestingRunner, prelude::*};
+
+    use super::*;
+
+    fn settings_like_page() -> impl IntoElement {
+        let p = crate::palette::themed(true);
+        let rows = (0..20).map(|_| rect().width(Size::fill()).height(Size::px(60.)).background(p.surface).into_element());
+        rect()
+            .width(Size::fill())
+            .height(Size::fill())
+            .child(home::backdrop(p, None, true, false))
+            .child(home::scrim(p, false))
+            .child(page_area(
+                crate::widgets::page(p, (1., 0.), "제목", None, rect().width(Size::fill()).spacing(10.).children(rows)).into_element(),
+            ))
+    }
+
+    fn title_y(test: &TestingRunner) -> f32 {
+        test.find(|node, element| Label::try_downcast(element).is_some_and(|l| l.text == "제목").then(|| node.layout().area.min_y()))
+            .expect("the page title")
+    }
+
+    /// The fills over the backdrop lie above the page's scroll area (layers grow with nesting),
+    /// so they must let the wheel through.
+    #[test]
+    fn the_wheel_scrolls_a_page_where_only_the_background_shows() {
+        let mut test = launch_test(settings_like_page);
+        test.sync_and_update();
+        // on a row, in the margin beside the rows, and between two rows
+        for cursor in [(250., 300.), (12., 300.), (488., 300.)] {
+            let before = title_y(&test);
+            test.scroll(cursor, (0., -50.));
+            assert!(title_y(&test) < before, "nothing scrolled at {cursor:?}");
+        }
     }
 }

@@ -401,7 +401,7 @@ impl Component for UpdateModal {
             .position(Position::new_absolute().top(0.).left(0.))
             .width(Size::fill())
             .height(Size::fill())
-            .layer(25)
+            .layer(crate::app::LAYER_DIALOG)
             .background(p.bg.with_a(170))
             .main_align(Alignment::Center)
             .cross_align(Alignment::Center)

@@ -303,6 +303,9 @@ pub fn scrim(p: Palette, home: bool) -> Element {
         .width(Size::fill())
         .height(Size::fill())
         .layer(2)
+        // only a picture: its fills lie above the page's scroll area, so without this the
+        // wheel would do nothing wherever the background shows
+        .interactive(false)
         .child(full().background(vertical))
         .child(full().background(horizontal))
         .into_element()
@@ -915,7 +918,7 @@ impl Component for ChangesModal {
             .position(Position::new_absolute().top(0.).left(0.))
             .width(Size::fill())
             .height(Size::fill())
-            .layer(20)
+            .layer(crate::app::LAYER_POPUP)
             .background(p.bg.with_a(170))
             .main_align(Alignment::Center)
             .cross_align(Alignment::Center)
@@ -1110,10 +1113,15 @@ impl Component for ToggleChip {
 /// Notice list width, and its width while a notice is open
 const PANEL_WIDTH: f32 = 340.;
 const PANEL_OPEN_WIDTH: f32 = 480.;
-/// Card thumbnail height and the whole card's height (thumbnail + title + date)
+/// Card thumbnail height, and the title and date below it
 const THUMB_HEIGHT: f32 = 150.;
-const CARD_HEIGHT: f32 = THUMB_HEIGHT + 62.;
+const CARD_TEXT_HEIGHT: f32 = 62.;
 const CARD_GAP: f32 = 12.;
+
+/// A card's height: a notice without a thumbnail is only its title and date
+fn card_height(notice: &Notice) -> f32 {
+    CARD_TEXT_HEIGHT + if notice.image.is_some() { THUMB_HEIGHT } else { 0. }
+}
 
 /// Notices down the right side, newest first (pinned ones stay on top, MANIFEST_V1 §7.5).
 /// Cards show a thumbnail and the title; cards leaving the top or bottom of the list fade out.
@@ -1165,17 +1173,20 @@ impl Component for NoticePanel {
             // fade each card by how far it has left the visible area
             let y = scroll.position().y;
             let view = (*scroll.bounds.read()).map(|(_, viewport)| viewport.height).unwrap_or(f32::MAX);
-            let fade = CARD_HEIGHT * 0.6;
             let images = state.notice_images.read().clone();
+            let mut next_top = y;
             ScrollView::new_controlled(scroll)
                 .width(Size::fill())
                 .height(Size::flex(1.))
                 .show_scrollbar(false)
                 .spacing(CARD_GAP)
-                .children(items.into_iter().enumerate().map(|(i, notice)| {
-                    let top = i as f32 * (CARD_HEIGHT + CARD_GAP) + y;
+                .children(items.into_iter().map(move |notice| {
+                    let height = card_height(&notice);
+                    let fade = height * 0.6;
+                    let top = next_top;
+                    next_top += height + CARD_GAP;
                     let above = ((top + fade) / fade).clamp(0., 1.);
-                    let below = ((view - top - CARD_HEIGHT + fade) / fade).clamp(0., 1.);
+                    let below = ((view - top - height + fade) / fade).clamp(0., 1.);
                     let thumb = notice.image.as_ref().and_then(|l| images.get(&l.to_string()).cloned());
                     NoticeCard {
                         p,
@@ -1216,7 +1227,7 @@ impl Component for NoticePanel {
     }
 }
 
-/// A notice in the list: thumbnail (or a plain tile) and the title.
+/// A notice in the list: its thumbnail, if it has one, and the title.
 #[derive(PartialEq)]
 struct NoticeCard {
     p: Palette,
@@ -1235,7 +1246,7 @@ impl Component for NoticeCard {
         let date = self.notice.published_at.as_deref().map(crate::notice_view::pretty_date);
         rect()
             .width(Size::fill())
-            .height(Size::px(CARD_HEIGHT))
+            .height(Size::px(card_height(&self.notice)))
             .corner_radius(16.)
             .overflow(Overflow::Clip)
             .opacity(self.opacity)
@@ -1243,28 +1254,46 @@ impl Component for NoticeCard {
             .on_pointer_enter(move |_| hover.set(true))
             .on_pointer_leave(move |_| hover.set(false))
             .on_press(move |_| state.open(notice.clone()))
-            .child(thumbnail(p, &self.notice, self.thumb.clone(), THUMB_HEIGHT))
+            .children(thumbnail(p, &self.notice, self.thumb.clone(), THUMB_HEIGHT))
             .child(
                 rect()
                     .width(Size::fill())
+                    .height(Size::px(CARD_TEXT_HEIGHT))
+                    .horizontal()
+                    .content(Content::Flex)
+                    .cross_align(Alignment::Center)
                     .padding(Gaps::new(10., 14., 10., 14.))
-                    .spacing(3.)
+                    .spacing(8.)
                     .child(
-                        label()
-                            .text(self.notice.title.clone())
-                            .font_weight(FontWeight::SEMI_BOLD)
-                            .color(p.text)
-                            .max_lines(1),
+                        rect()
+                            .width(Size::flex(1.))
+                            .spacing(3.)
+                            .child(
+                                label()
+                                    .text(self.notice.title.clone())
+                                    .font_weight(FontWeight::SEMI_BOLD)
+                                    .color(p.text)
+                                    .width(Size::fill())
+                                    .max_lines(1)
+                                    .text_overflow(TextOverflow::Ellipsis),
+                            )
+                            .child(label().text(date.unwrap_or_default()).font_size(12.).color(p.muted).max_lines(1)),
                     )
-                    .child(label().text(date.unwrap_or_default()).font_size(12.).color(p.muted).max_lines(1)),
+                    .children(pin_without_thumbnail(p, &self.notice)),
             )
     }
 }
 
-/// The card's picture: the notice thumbnail, or a tile in the accent colour with the pin mark.
-fn thumbnail(p: Palette, notice: &Notice, bytes: Option<Bytes>, height: f32) -> Element {
-    let key = notice.image.as_ref().map(|l| l.to_string()).unwrap_or_default();
-    rect()
+/// The pin mark of a notice that has no thumbnail to put it on
+fn pin_without_thumbnail(p: Palette, notice: &Notice) -> Option<Element> {
+    (notice.pinned && notice.image.is_none()).then(|| chip(p, "고정", true).into_element())
+}
+
+/// The notice's thumbnail with the pin mark; a plain tile until it has loaded. `None` for a
+/// notice without one: an empty tile would say nothing.
+fn thumbnail(p: Palette, notice: &Notice, bytes: Option<Bytes>, height: f32) -> Option<Element> {
+    let key = notice.image.as_ref()?.to_string();
+    let tile = rect()
         .width(Size::fill())
         .height(Size::px(height))
         .background(
@@ -1288,9 +1317,14 @@ fn thumbnail(p: Palette, notice: &Notice, bytes: Option<Bytes>, height: f32) -> 
                 .layer(1)
                 .child(chip(p, "고정", true))
                 .into_element()
-        }))
-        .into_element()
+        }));
+    Some(tile.into_element())
 }
+
+/// Above everything a notice's body nests (pictures, lists, links), below the pop-ups
+const CLOSE_LAYER: i16 = 60;
+/// Width the close button takes from a title beside it
+const CLOSE_ROOM: f32 = 56.;
 
 /// An opened notice: the card grows into the panel and its contents scroll inside it.
 #[derive(PartialEq)]
@@ -1309,6 +1343,8 @@ impl Component for OpenCard {
         let images = state.notice_images.read().clone();
         let notice = &self.open.notice;
         let thumb = notice.image.as_ref().and_then(|l| images.get(&l.to_string()).cloned());
+        // without a picture on top, the title shares its line with the close button
+        let beside_close = if notice.image.is_some() { 0. } else { CLOSE_ROOM };
         rect()
             .width(Size::fill())
             .height(Size::flex(1.))
@@ -1321,7 +1357,7 @@ impl Component for OpenCard {
                 ScrollView::new().width(Size::fill()).height(Size::fill()).child(
                     rect()
                         .width(Size::fill())
-                        .child(thumbnail(p, notice, thumb, 200.))
+                        .children(thumbnail(p, notice, thumb, 200.))
                         .child(
                             rect()
                                 .width(Size::fill())
@@ -1330,6 +1366,7 @@ impl Component for OpenCard {
                                 .child(
                                     rect()
                                         .width(Size::fill())
+                                        .padding(Gaps::new(0., beside_close, 0., 0.))
                                         .spacing(3.)
                                         .child(
                                             label()
@@ -1343,17 +1380,20 @@ impl Component for OpenCard {
                                                 .text(crate::notice_view::pretty_date(d))
                                                 .font_size(12.)
                                                 .color(p.muted)
-                                        })),
+                                        }))
+                                        .children(pin_without_thumbnail(p, notice)),
                                 )
                                 .child(crate::notice_view::doc_body(p, &self.open, &images)),
                         ),
                 ),
             )
-            // close stays in the corner while the body scrolls
+            // close stays in the corner while the body scrolls, above whatever passes under it
             .child(
                 rect()
                     .position(Position::new_absolute().top(12.).right(12.))
-                    .layer(5)
+                    .layer(CLOSE_LAYER)
+                    .corner_radius(8.)
+                    .background(p.surface)
                     .child(GlassButton { p, text: "닫기", on_press: EventHandler::new(move |_| open_notice.set(None)) }),
             )
     }
@@ -1435,7 +1475,7 @@ impl Component for ServerPicker {
             .position(Position::new_absolute().top(0.).left(0.))
             .width(Size::fill())
             .height(Size::fill())
-            .layer(20)
+            .layer(crate::app::LAYER_POPUP)
             .background(p.bg.with_a(170))
             .main_align(Alignment::Center)
             .cross_align(Alignment::Center)
@@ -1599,6 +1639,7 @@ pub fn backdrop(p: Palette, banner: Option<Bytes>, reduce_motion: bool, animate:
         .width(Size::fill())
         .height(Size::fill())
         .layer(1)
+        .interactive(false)
         .child(FadeImage {
             p,
             picture: banner.map(Picture::new),
