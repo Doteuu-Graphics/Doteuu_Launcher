@@ -30,6 +30,8 @@ const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayState {
     Idle,
+    /// Is there a newer launcher? (before anything else)
+    CheckingLauncher,
     /// Checking files (no size known yet)
     Checking,
     Downloading { done: u64, total: u64 },
@@ -47,7 +49,7 @@ pub enum PlayState {
 
 impl PlayState {
     pub fn busy(&self) -> bool {
-        matches!(self, Self::Checking | Self::Downloading { .. } | Self::Installing(_) | Self::Syncing { .. } | Self::SigningIn)
+        matches!(self, Self::CheckingLauncher | Self::Checking | Self::Downloading { .. } | Self::Installing(_) | Self::Syncing { .. } | Self::SigningIn)
     }
 }
 

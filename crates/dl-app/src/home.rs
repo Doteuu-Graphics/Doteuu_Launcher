@@ -594,12 +594,14 @@ fn bedrock_area(p: Palette, state: AppState, server: Server, live: Option<Live>)
     let on_play = {
         let server = server.clone();
         move |_| {
-            crate::play::start_bedrock(
+            crate::update_view::play(
                 state,
-                server.name.clone(),
-                server.host.clone(),
-                server.port,
-                crate::play::BedrockVersions::Exactly(server_version.clone()),
+                crate::update_view::Game::Bedrock {
+                    name: server.name.clone(),
+                    host: server.host.clone(),
+                    port: server.port,
+                    versions: crate::play::BedrockVersions::Exactly(server_version.clone()),
+                },
             )
         }
     };
@@ -631,8 +633,7 @@ fn play_area(p: Palette, state: AppState, server: Server) -> Element {
     let cancel = state.play_cancel.read().clone();
     let on_play = {
         let server = server.clone();
-        let cancel = cancel.clone();
-        move |_| crate::play::start(state, server.clone(), cancel.clone())
+        move |_| crate::update_view::play(state, crate::update_view::Game::Java(Box::new(server.clone())))
     };
     let groups = state.options.read().get(&server.id).cloned().unwrap_or_default();
     let server_id = server.id.clone();
@@ -683,15 +684,15 @@ fn play_area(p: Palette, state: AppState, server: Server) -> Element {
                         p,
                         text: "Bedrock으로 플레이",
                         on_press: EventHandler::new(move |_| {
-                            if !state.play.peek().busy() {
-                                crate::play::start_bedrock(
-                                    state,
-                                    name.clone(),
-                                    host.clone(),
+                            crate::update_view::play(
+                                state,
+                                crate::update_view::Game::Bedrock {
+                                    name: name.clone(),
+                                    host: host.clone(),
                                     port,
-                                    crate::play::BedrockVersions::Range(min.clone(), max.clone()),
-                                )
-                            }
+                                    versions: crate::play::BedrockVersions::Range(min.clone(), max.clone()),
+                                },
+                            )
                         }),
                     }
                     .into_element()
@@ -747,6 +748,7 @@ fn progress_panel(
                 .children(saved.as_ref().map(|s| changes_line(s, "최근 업데이트 · ")))
                 .into_element();
         }
+        PlayState::CheckingLauncher => ("런처 업데이트를 확인하는 중".into(), None, p.text, Some(None)),
         PlayState::Checking => ("서버 구성과 게임 파일을 확인하는 중".into(), None, p.text, Some(None)),
         PlayState::Downloading { done, total } => (
             "게임 파일을 받는 중".into(),

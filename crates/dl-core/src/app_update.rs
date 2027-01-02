@@ -20,6 +20,8 @@ use crate::{
     notices::{Block, Doc, parse_markdown},
 };
 
+/// Play waits for a check, so it gives up soon
+const CHECK_TIMEOUT: Duration = Duration::from_secs(8);
 const TOKEN_KEY: &str = "update-github-token";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -83,7 +85,7 @@ pub fn set_token(secrets: &dyn SecretStore, token: &str) -> Result<(), String> {
         return secrets.delete(TOKEN_KEY);
     }
     if token.len() > 400 || !token.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err("토큰 형식이 아니에요.".into());
+        return Err("토큰 형식이 아닙니다.".into());
     }
     secrets.set(TOKEN_KEY, token)
 }
@@ -100,18 +102,18 @@ fn source(secrets: &dyn SecretStore) -> Option<Source> {
 
 /// The newest release above this version (blocking). `Err` is a sentence for the player.
 pub fn check(secrets: &dyn SecretStore, prerelease: bool) -> Result<Option<Release>, String> {
-    let source = source(secrets).ok_or("이 빌드에는 업데이트를 확인할 저장소가 정해져 있지 않아요.")?;
-    let mut req = agent().get(&source.releases_url());
+    let source = source(secrets).ok_or("이 빌드에는 업데이트를 확인할 저장소가 정해져 있지 않습니다.")?;
+    let mut req = agent().get(&source.releases_url()).config().timeout_global(Some(CHECK_TIMEOUT)).build();
     for (k, v) in source.headers(&user_agent()) {
         req = req.header(k, v);
     }
-    let mut resp = req.call().map_err(|_| "GitHub에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.".to_owned())?;
+    let mut resp = req.call().map_err(|_| "GitHub에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.".to_owned())?;
     if !resp.status().is_success() {
         let problem = dot_update::problem_for(resp.status().as_u16());
         return Err(dot_update::problem_text(problem, source.token.is_some()).to_owned());
     }
-    let body = resp.body_mut().read_to_string().map_err(|_| "GitHub 응답을 읽지 못했어요.".to_owned())?;
-    let releases = dot_update::parse_releases(&body).map_err(|_| "GitHub 응답을 읽지 못했어요.".to_owned())?;
+    let body = resp.body_mut().read_to_string().map_err(|_| "GitHub 응답을 읽지 못했습니다.".to_owned())?;
+    let releases = dot_update::parse_releases(&body).map_err(|_| "GitHub 응답을 읽지 못했습니다.".to_owned())?;
     let current = Version::parse(VERSION).unwrap_or(Version { major: 0, minor: 0, patch: 0, pre: Vec::new() });
     Ok(dot_update::newest(&releases, &current, prerelease).cloned())
 }
@@ -132,8 +134,8 @@ pub fn download_and_install(
     if package == Package::Manual {
         return Err("이 실행 방식은 릴리스 페이지에서 직접 받아 바꿔 주세요.".into());
     }
-    let source = source(secrets).ok_or("이 빌드에는 저장소가 정해져 있지 않아요.")?;
-    let asset = dot_update::pick(release, package).ok_or("이 릴리스에는 이 설치 방식의 파일이 없어요.")?;
+    let source = source(secrets).ok_or("이 빌드에는 저장소가 정해져 있지 않습니다.")?;
+    let asset = dot_update::pick(release, package).ok_or("이 릴리스에는 이 설치 방식의 파일이 없습니다.")?;
     let ua = user_agent();
     let get = |a: &dot_update::Asset| -> Result<ureq::http::Response<ureq::Body>, String> {
         let (url, headers) = source.download(a, &ua);
@@ -141,9 +143,9 @@ pub fn download_and_install(
         for (k, v) in headers {
             req = req.header(k, v);
         }
-        let resp = req.call().map_err(|e| format!("받지 못했어요: {e}"))?;
+        let resp = req.call().map_err(|e| format!("받지 못했습니다: {e}"))?;
         if !resp.status().is_success() {
-            return Err(format!("받지 못했어요 (HTTP {}).", resp.status()));
+            return Err(format!("받지 못했습니다 (HTTP {}).", resp.status()));
         }
         Ok(resp)
     };
@@ -151,7 +153,7 @@ pub fn download_and_install(
         (false, Some(s)) => Some(get(s)?.body_mut().read_to_string().map_err(|e| e.to_string())?),
         _ => None,
     };
-    let expected = dot_update::expected_sha256(asset, sums.as_deref()).ok_or("이 릴리스에는 이 파일의 해시가 없어 설치하지 않아요.")?;
+    let expected = dot_update::expected_sha256(asset, sums.as_deref()).ok_or("이 릴리스에는 이 파일의 해시가 없어 설치하지 않습니다.")?;
 
     let dir = dot_update::download_dir("launcher");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -165,7 +167,7 @@ pub fn download_and_install(
         let mut done = 0u64;
         progress(0, asset.size);
         loop {
-            let n = reader.read(&mut buf).map_err(|e| format!("받다가 끊겼어요: {e}"))?;
+            let n = reader.read(&mut buf).map_err(|e| format!("받다가 끊겼습니다: {e}"))?;
             if n == 0 {
                 break;
             }
@@ -177,11 +179,11 @@ pub fn download_and_install(
     let actual = dot_update::sha256_file(&part).map_err(|e| e.to_string())?;
     if actual != expected {
         let _ = std::fs::remove_file(&part);
-        return Err("받은 파일이 릴리스의 해시와 달라 설치하지 않아요.".into());
+        return Err("받은 파일이 릴리스의 해시와 달라 설치하지 않습니다.".into());
     }
     std::fs::rename(&part, &file).map_err(|e| e.to_string())?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    dot_update::start_install(package, &file, &exe, &dir.join("update.log")).map_err(|e| format!("설치 도우미를 띄우지 못했어요: {e}"))
+    dot_update::start_install(package, &file, &exe, &dir.join("update.log")).map_err(|e| format!("설치 도우미를 띄우지 못했습니다: {e}"))
 }
 
 #[cfg(test)]
